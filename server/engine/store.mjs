@@ -1,15 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { CONFIG } from '../config.mjs';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SEED_PATH = path.resolve(__dirname, '..', 'seed.json');
 
 const DEFAULT_STORE = {
   memory: {
-    watchlist: ['688256.SH', '600519.SH'],
-    preferredCaliber: 'PE_TTM / PB_MRQ / 经营现金流质量与公告交叉核验',
+    watchlist: ['603127.SH', '688256.SH', '600519.SH'],
+    preferredCaliber: 'PE_TTM / 扣非ROE / 现金流含金量与反向Price-in核验',
     proactivePreferences: {
       silenceThresholdPct: 2.0,
       quietWhenNoDelta: true,
@@ -22,6 +18,44 @@ const DEFAULT_STORE = {
   latestTradeReview: null
 };
 
+function sanitizeBaseline(baseline = {}) {
+  const numOrNull = v => (typeof v === 'number' && Number.isFinite(v) ? v : (v != null && Number.isFinite(Number(v)) ? Number(v) : null));
+  return {
+    price: numOrNull(baseline?.price),
+    pctChg: numOrNull(baseline?.pctChg),
+    pe_ttm: numOrNull(baseline?.pe_ttm),
+    latestNoticeSeq: baseline?.latestNoticeSeq != null ? String(baseline.latestNoticeSeq).slice(0, 40) : null,
+    savedAt: typeof baseline?.savedAt === 'string' ? baseline.savedAt.slice(0, 40) : new Date().toISOString()
+  };
+}
+
+function slimEvidenceForCheckpoint(evidence = []) {
+  return evidence.map(e => {
+    if (e.tool === 'fuyao_kline_daily' && e.raw) {
+      return {
+        ...e,
+        raw: {
+          thscode: e.raw.thscode,
+          adjust: e.raw.adjust,
+          bar_count: e.raw.bar_count,
+          technicals: e.raw.technicals || null,
+          bars: (e.raw.bars || []).slice(-30)
+        }
+      };
+    }
+    return e;
+  });
+}
+
+function slimReportForCheckpoint(report) {
+  if (!report) return null;
+  const copy = structuredClone(report);
+  if (copy.chart) {
+    copy.chart = { ...copy.chart, bars: (copy.chart.bars || []).slice(-30), bars1y: undefined };
+  }
+  return copy;
+}
+
 export class FileStore {
   constructor(filePath = path.join(CONFIG.dataDir, 'store.json')) {
     this.filePath = filePath;
@@ -33,6 +67,12 @@ export class FileStore {
       if (fs.existsSync(this.filePath)) {
         const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
         if (parsed && parsed.memory && Array.isArray(parsed.threads)) {
+          // Recover any interrupted in-flight threads after restart
+          for (const t of parsed.threads) {
+            if (t.status === 'PLANNING' || t.status === 'EXECUTING') {
+              t.status = 'STOPPED';
+            }
+          }
           return parsed;
         }
       }
@@ -43,8 +83,11 @@ export class FileStore {
   }
 
   save() {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    fs.writeFileSync(this.filePath, JSON.stringify(this.state, null, 2), 'utf8');
+    const dir = path.dirname(this.filePath);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(this.state), 'utf8');
+    fs.renameSync(tmpPath, this.filePath);
   }
 
   getMemory() {
@@ -53,7 +96,13 @@ export class FileStore {
 
   updateMemory({ watchlist, preferredCaliber }) {
     if (Array.isArray(watchlist)) {
-      this.state.memory.watchlist = Array.from(new Set(watchlist.map(s => String(s).trim().toUpperCase()).filter(Boolean))).slice(0, 20);
+      this.state.memory.watchlist = Array.from(
+        new Set(
+          watchlist
+            .map(s => String(s).trim().toUpperCase())
+            .filter(s => /^[A-Z0-9.]{4,12}$/.test(s))
+        )
+      ).slice(0, 25);
     }
     if (typeof preferredCaliber === 'string' && preferredCaliber.trim()) {
       this.state.memory.preferredCaliber = preferredCaliber.trim().slice(0, 120);
@@ -63,27 +112,56 @@ export class FileStore {
   }
 
   addThesis({ thscode, name, assumptions, baseline }) {
-    const clean = (assumptions || []).map(s => String(s).trim()).filter(Boolean);
-    if (!thscode || !clean.length) throw new Error('thscode 与核心假设不能为空');
-    const existingIdx = this.state.memory.theses.findIndex(t => t.thscode === thscode);
+    const cleanCode = String(thscode || '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{4,8}\.(SH|SZ|BJ)$/.test(cleanCode)) {
+      const err = new Error('证券代码格式无效（需如 603127.SH）');
+      err.statusCode = 400;
+      throw err;
+    }
+    const clean = (Array.isArray(assumptions) ? assumptions : [])
+      .map(s => String(s).trim().slice(0, 140))
+      .filter(Boolean);
+    if (!clean.length) {
+      const err = new Error('跟踪核心逻辑不能为空');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const cleanName = String(name || cleanCode).trim().slice(0, 30);
+    const existingIdx = this.state.memory.theses.findIndex(t => t.thscode === cleanCode);
     const entry = {
       id: existingIdx >= 0 ? this.state.memory.theses[existingIdx].id : `th_${Date.now().toString(36)}`,
-      thscode,
-      name: name || thscode,
+      thscode: cleanCode,
+      name: cleanName,
       assumptions: clean.slice(0, 4),
-      baseline: baseline || { price: null, pe_ttm: null, latestNoticeSeq: null, savedAt: new Date().toISOString() },
+      baseline: sanitizeBaseline(baseline),
       createdAt: new Date().toISOString()
     };
     if (existingIdx >= 0) {
       this.state.memory.theses[existingIdx] = entry;
     } else {
       this.state.memory.theses.unshift(entry);
+      this.state.memory.theses = this.state.memory.theses.slice(0, 30);
     }
-    if (!this.state.memory.watchlist.includes(thscode)) {
-      this.state.memory.watchlist.unshift(thscode);
+    if (!this.state.memory.watchlist.includes(cleanCode)) {
+      this.state.memory.watchlist.unshift(cleanCode);
+      this.state.memory.watchlist = this.state.memory.watchlist.slice(0, 25);
     }
     this.save();
     return entry;
+  }
+
+  deleteThesis(idOrCode) {
+    const key = String(idOrCode || '').trim();
+    if (!key) return false;
+    const before = this.state.memory.theses.length;
+    const removed = this.state.memory.theses.find(t => t.id === key || t.thscode === key.toUpperCase());
+    this.state.memory.theses = this.state.memory.theses.filter(t => t.id !== key && t.thscode !== key.toUpperCase());
+    if (removed) {
+      this.state.memory.watchlist = this.state.memory.watchlist.filter(c => c !== removed.thscode);
+      this.save();
+    }
+    return this.state.memory.theses.length < before;
   }
 
   recordProactiveFeedback(logId, feedback) {
@@ -127,6 +205,9 @@ export class FileStore {
       id: t.id,
       title: t.title,
       goal: t.goal,
+      mode: t.mode || 'fast',
+      targetThscode: t.report?.targetThscode || t.blackboard?.targetThscode || null,
+      targetName: t.report?.targetName || t.blackboard?.targetName || null,
       status: t.status,
       updatedAt: t.updatedAt,
       evidenceCount: t.evidence?.length || 0,
@@ -138,16 +219,18 @@ export class FileStore {
     return this.state.threads.find(t => t.id === id) || null;
   }
 
-  createThread({ goal, stopRules, faultMode }) {
+  createThread({ goal, mode = 'fast', stopRules, faultMode }) {
     const id = `thr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const thread = {
       id,
       title: goal.slice(0, 26),
       goal,
+      mode,
       status: 'PLANNING',
       faultMode: faultMode || 'normal',
       stopRules,
       compliance: null,
+      blackboard: null,
       plan: [],
       narrative: [],
       messages: [],
@@ -176,7 +259,7 @@ export class FileStore {
       updatedAt: new Date().toISOString()
     };
     this.state.threads.unshift(thread);
-    this.state.threads = this.state.threads.slice(0, 40);
+    this.state.threads = this.state.threads.slice(0, 25);
     this.save();
     return thread;
   }
@@ -193,21 +276,28 @@ export class FileStore {
   }
 
   saveCheckpoint(thread, label) {
+    const seq = (thread._ckptSeq || thread.checkpoints.length) + 1;
+    thread._ckptSeq = seq;
     const ckpt = {
-      id: `ckpt_${String(thread.checkpoints.length + 1).padStart(2, '0')}`,
+      id: `ckpt_${String(seq).padStart(2, '0')}`,
       label,
       ts: new Date().toISOString(),
       status: thread.status,
       plan: structuredClone(thread.plan),
       narrative: structuredClone(thread.narrative || []),
       messages: structuredClone(thread.messages),
-      evidence: structuredClone(thread.evidence),
+      evidence: structuredClone(slimEvidenceForCheckpoint(thread.evidence)),
+      blackboard: structuredClone(thread.blackboard || null),
       pendingApproval: structuredClone(thread.pendingApproval),
-      report: structuredClone(thread.report),
+      report: slimReportForCheckpoint(thread.report),
       contextStats: structuredClone(thread.contextStats),
       telemetry: structuredClone(thread.telemetry)
     };
     thread.checkpoints.push(ckpt);
+    // Cap stored checkpoints per thread to prevent quadratic JSON bloat
+    if (thread.checkpoints.length > 6) {
+      thread.checkpoints = thread.checkpoints.slice(-6);
+    }
     this.saveThread(thread);
     return ckpt;
   }
@@ -220,6 +310,7 @@ export class FileStore {
     thread.narrative = structuredClone(ckpt.narrative || []);
     thread.messages = structuredClone(ckpt.messages);
     thread.evidence = structuredClone(ckpt.evidence);
+    thread.blackboard = structuredClone(ckpt.blackboard || null);
     thread.pendingApproval = structuredClone(ckpt.pendingApproval);
     thread.report = structuredClone(ckpt.report);
     thread.contextStats = structuredClone(ckpt.contextStats);

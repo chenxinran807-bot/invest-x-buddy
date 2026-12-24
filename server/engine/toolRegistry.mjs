@@ -1,6 +1,7 @@
 import * as fuyao from '../providers/fuyao.mjs';
 import * as ifind from '../providers/ifind.mjs';
 import { runPeerAndIndustrySubagent } from './subagent.mjs';
+import { computeValuationModel } from './quantEngine.mjs';
 
 export const PERMISSION_TIERS = {
   READ_STANDARD: { label: '标准只读', requiresApproval: false },
@@ -48,16 +49,16 @@ export class LiveToolRegistry {
         provider: '扶摇 API',
         permission: 'READ_STANDARD',
         estCostCny: 0.002,
-        description: '获取单只 A 股近期日线前复权历史 K 线及 5 日均线与成交量，用于走势与量价结构分析。',
+        description: '获取单只 A 股近 1 年（约 250 交易日）日线前复权 K 线、MA5/10/20/60/120/250、52 周分位、最大回撤、量比与 RSI14。',
         parameters: {
           type: 'object',
           properties: {
             thscode: { type: 'string', description: '单只完整 thscode，如 688256.SH' },
-            days: { type: 'integer', description: '回溯自然天数，默认 45' }
+            days: { type: 'integer', description: '回溯自然天数，默认 370（约 1 年）' }
           },
           required: ['thscode']
         },
-        handler: async ({ thscode, days = 45 }) => fuyao.getHistoricalKline(thscode, days)
+        handler: async ({ thscode, days = 370 }) => fuyao.getHistoricalKline(thscode, days)
       },
       {
         name: 'fuyao_valuation_snapshot',
@@ -96,7 +97,7 @@ export class LiveToolRegistry {
         provider: '扶摇 API',
         permission: 'READ_STANDARD',
         estCostCny: 0.003,
-        description: '获取单只 A 股最新定期报告的成长、盈利、偿债、营运、现金流五类财务指标。',
+        description: '获取单只 A 股多期定期报告的成长、盈利、扣非 ROE、偿债、营运与现金流五类财务指标。',
         parameters: {
           type: 'object',
           properties: {
@@ -132,11 +133,41 @@ export class LiveToolRegistry {
           type: 'object',
           properties: {
             thscode: { type: 'string', description: '单只完整 thscode' },
-            limit: { type: 'integer', description: '返回条数，默认 6' }
+            limit: { type: 'integer', description: '返回条数，默认 8' }
           },
           required: ['thscode']
         },
-        handler: async ({ thscode, limit = 6 }) => fuyao.getNoticeList(thscode, limit)
+        handler: async ({ thscode, limit = 8 }) => fuyao.getNoticeList(thscode, limit)
+      },
+      {
+        name: 'quant_valuation_model',
+        provider: '确定性估值与 Price-in 引擎',
+        permission: 'READ_STANDARD',
+        estCostCny: 0.0005,
+        description: '外置确定性数学工具：输入总市值、TTM营收/净利与假设增速/净利率/合理PE，精确计算保守/中性/乐观三档远期估值及反向 Price-in 增速，严禁心算。',
+        parameters: {
+          type: 'object',
+          properties: {
+            marketCapYi: { type: 'number', description: '当前总市值（亿元）' },
+            revenueAnnualYi: { type: 'number', description: '基准年化营收（亿元）' },
+            profitAnnualYi: { type: 'number', description: '基准年化净利润（亿元）' },
+            growth3YPct: { type: 'number', description: '假设未来 3 年年化复合增速（%）' },
+            targetNetMarginPct: { type: 'number', description: '假设 3 年后稳态净利率（%）' },
+            targetPe: { type: 'number', description: '参考稳态估值 PE 倍数' }
+          },
+          required: ['marketCapYi']
+        },
+        handler: async (args) => {
+          const model = computeValuationModel(args);
+          return {
+            source: '确定性估值与 Price-in 引擎',
+            endpoint: 'local://quant_valuation_model',
+            asOf: new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }).replace(/\//g, '-') + ' +08:00',
+            unit: '亿元 / % / 倍(x)',
+            caliber: '纯确定性三档情景与反向 Price-in 敏感性测算（非收益承诺）',
+            raw: model
+          };
+        }
       },
       {
         name: 'subagent_peer_and_industry',
@@ -164,7 +195,7 @@ export class LiveToolRegistry {
         provider: 'iFinD MCP',
         permission: 'READ_STANDARD',
         estCostCny: 0.005,
-        description: '通过同花顺 iFinD MCP 查询标的近期主力资金流向、大单净流入、北向持股或融资融券与换手活跃度等技术资金面指标。',
+        description: '通过同花顺 iFinD MCP 查询标的近期主力资金流向、大单净流入、换手率、融资余额等技术资金面指标。',
         parameters: {
           type: 'object',
           properties: {
@@ -173,6 +204,24 @@ export class LiveToolRegistry {
           required: ['query']
         },
         handler: async ({ query }) => ifind.callIfindTool('get_security_indicators', { market: 'A股', query })
+      },
+      {
+        name: 'ifind_institutional_research',
+        provider: 'iFinD MCP',
+        permission: 'READ_STANDARD',
+        estCostCny: 0.006,
+        description: '通过同花顺 iFinD MCP 检索上市公司机构调研纪要或互动易问答原文，挖掘订单、产能与管理层指引。',
+        parameters: {
+          type: 'object',
+          properties: {
+            security: { type: 'string', description: '单只公司简称或代码，如 昭衍新药' },
+            query: { type: 'string', description: '检索主题，如 在手订单 产能利用率 价格趋势' },
+            source: { type: 'string', enum: ['机构调研', '互动问答', '路演问答'], description: '默认 机构调研' }
+          },
+          required: ['security', 'query']
+        },
+        handler: async ({ security, query, source = '机构调研' }) =>
+          ifind.callIfindTool('search_special_text', { source, security, query, size: 4 })
       },
       {
         name: 'ifind_search_trending_news',

@@ -10,6 +10,7 @@ import { ResearchHarness } from './server/engine/harness.mjs';
 import { computeContextMetrics } from './server/engine/context.mjs';
 import { runThesisWatch } from './server/engine/thesisWatch.mjs';
 import { runTradeReview, ANONYMOUS_SAMPLE_TRADES } from './server/engine/tradeReview.mjs';
+import { computeValuationModel } from './server/engine/quantEngine.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -18,16 +19,70 @@ const store = new FileStore();
 const toolRegistry = new LiveToolRegistry();
 const harness = new ResearchHarness({ store, toolRegistry });
 
-// Per-IP hourly rate limiter for public exposure protection
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Permissions-Policy': 'microphone=(self), camera=(), geolocation=()',
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+};
+
+class HttpError extends Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+// Memory-safe per-IP rate limiter (takes rightmost proxy-appended IP, FIFO eviction never clears whole table)
 const rateHits = new Map();
-function checkRateLimit(req, limitPerHour = 25) {
-  const ip = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-  if (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1') return true;
+const MAX_RATE_BUCKETS = 5000;
+const TRUST_PROXY = process.env.TRUST_PROXY === 'true' || Boolean(process.env.RAILWAY_ENVIRONMENT);
+
+function getClientIp(req) {
+  const socketIp = String(req.socket?.remoteAddress || 'unknown').trim();
+  const isLoopback = socketIp === '127.0.0.1' || socketIp === '::1' || socketIp === '::ffff:127.0.0.1';
+  if (TRUST_PROXY) {
+    const xff = String(req.headers['x-forwarded-for'] || '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+    // Rightmost proxy-appended entry is the real peer IP seen by the edge proxy (cannot be spoofed by client left-padding)
+    const realIp = xff.length ? xff[xff.length - 1] : socketIp;
+    return { ip: realIp, isLocal: false };
+  }
+  if (isLoopback && !req.headers['x-forwarded-for']) {
+    return { ip: '127.0.0.1', isLocal: true };
+  }
+  return { ip: socketIp, isLocal: false };
+}
+
+function checkRateLimit(req, limitPerHour = 30) {
+  const { ip, isLocal } = getClientIp(req);
+  if (isLocal) return true;
   const now = Date.now();
   const windowMs = 3600 * 1000;
+  if (rateHits.size >= MAX_RATE_BUCKETS) {
+    for (const [k, v] of rateHits.entries()) {
+      const fresh = v.filter(ts => now - ts < windowMs);
+      if (fresh.length === 0) rateHits.delete(k);
+      else rateHits.set(k, fresh);
+    }
+    // If still above cap, evict oldest 20% entries (FIFO) — never wipe the entire table!
+    if (rateHits.size >= MAX_RATE_BUCKETS) {
+      const toEvict = Math.ceil(MAX_RATE_BUCKETS * 0.2);
+      let removed = 0;
+      for (const k of rateHits.keys()) {
+        rateHits.delete(k);
+        removed += 1;
+        if (removed >= toEvict) break;
+      }
+    }
+  }
   const list = (rateHits.get(ip) || []).filter(ts => now - ts < windowMs);
   if (list.length >= limitPerHour) return false;
   list.push(now);
+  rateHits.delete(ip);
   rateHits.set(ip, list);
   return true;
 }
@@ -43,25 +98,79 @@ const MIME = {
 
 function sendJson(res, status, data) {
   res.writeHead(status, {
+    ...SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store'
   });
   res.end(JSON.stringify(data));
 }
 
+function verifyMutatingRequest(req) {
+  const ct = String(req.headers['content-type'] || '').toLowerCase();
+  if (req.method !== 'DELETE' && !ct.includes('application/json')) {
+    throw new HttpError(415, 'Content-Type 必须为 application/json');
+  }
+  const origin = req.headers.origin;
+  const host = req.headers.host;
+  if (origin && host) {
+    try {
+      const oHost = new URL(origin).host;
+      if (oHost !== host) {
+        throw new HttpError(403, '跨站请求已被安全策略拦截');
+      }
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      throw new HttpError(403, '无效请求来源');
+    }
+  }
+}
+
 async function readBody(req) {
+  verifyMutatingRequest(req);
   const chunks = [];
-  for await (const ch of req) chunks.push(ch);
+  let totalBytes = 0;
+  const MAX_BODY = 256 * 1024;
+  for await (const ch of req) {
+    totalBytes += ch.length;
+    if (totalBytes > MAX_BODY) {
+      req.destroy();
+      throw new HttpError(413, '请求体过大（超过 256KB 限制）');
+    }
+    chunks.push(ch);
+  }
   const raw = Buffer.concat(chunks).toString('utf8');
   if (!raw.trim()) return {};
-  return JSON.parse(raw);
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, '请求体不是合法 JSON');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new HttpError(400, '请求体必须是 JSON 对象');
+  }
+  return parsed;
+}
+
+function getByokKeyFromReq(req, body) {
+  const fromHeader = String(req.headers['x-llm-api-key'] || '').trim();
+  if (fromHeader) return fromHeader;
+  return typeof body?.apiKeyOverride === 'string' ? body.apiKeyOverride.trim() : '';
 }
 
 function serializeThread(thread) {
   if (!thread) return null;
+  const { blackboard, checkpoints, ...rest } = thread;
   return {
-    ...thread,
-    contextMetrics: computeContextMetrics(thread.messages, 10000),
+    ...rest,
+    checkpoints: (checkpoints || []).map(c => ({
+      id: c.id,
+      label: c.label,
+      ts: c.ts,
+      status: c.status,
+      evidenceCount: c.evidence?.length || 0
+    })),
+    contextMetrics: computeContextMetrics(thread.messages, 12000),
     messagesPreview: (thread.messages || []).map((m, idx) => ({
       index: idx,
       role: m.role,
@@ -77,10 +186,15 @@ function serializeThread(thread) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
-  const { pathname } = url;
-
   try {
+    let url;
+    try {
+      url = new URL(req.url || '/', 'http://localhost');
+    } catch {
+      return sendJson(res, 400, { error: '无效的请求 URL' });
+    }
+    const { pathname } = url;
+
     if (pathname === '/api/health' && req.method === 'GET') {
       return sendJson(res, 200, getPublicHealth());
     }
@@ -97,29 +211,39 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (pathname === '/api/valuation/recalc' && req.method === 'POST') {
+      if (!checkRateLimit(req, 120)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+      const body = await readBody(req);
+      const model = computeValuationModel(body);
+      return sendJson(res, 200, { model });
+    }
+
     if (pathname === '/api/trades/review' && req.method === 'POST') {
-      if (!checkRateLimit(req, 25)) {
-        return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
-      }
+      if (!checkRateLimit(req, 30)) return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
       const body = await readBody(req);
       const review = await runTradeReview({
         trades: body.trades || ANONYMOUS_SAMPLE_TRADES,
-        apiKeyOverride: body.apiKeyOverride || ''
+        rawText: body.rawText || '',
+        apiKeyOverride: getByokKeyFromReq(req, body)
       });
-      store.saveTradeReview(review);
+      // Privacy guard: only cache anonymous demo sample globally; never persist user's private trade log for other visitors
+      if (review.isAnonymousSample) {
+        store.saveTradeReview(review);
+      }
       return sendJson(res, 200, { review });
     }
 
     if (pathname === '/api/threads' && req.method === 'POST') {
-      if (!checkRateLimit(req, 25)) {
-        return sendJson(res, 429, { error: '已触发单 IP 频控保护（25 次/小时），请在右侧设置抽屉填入自有 API Key 或稍后再试。' });
+      if (!checkRateLimit(req, 30)) {
+        return sendJson(res, 429, { error: '已触发单 IP 频控保护（30 次/小时），请在透视面板填入自有 API Key 或稍后再试。' });
       }
       const body = await readBody(req);
       const thread = await harness.startResearch({
         goal: body.goal,
+        mode: body.mode || 'fast',
         stopRules: body.stopRules || {},
         faultMode: body.faultMode || 'normal',
-        apiKeyOverride: body.apiKeyOverride || '',
+        apiKeyOverride: getByokKeyFromReq(req, body),
         asyncRun: body.async !== false
       });
       return sendJson(res, 200, {
@@ -130,7 +254,12 @@ const server = http.createServer(async (req, res) => {
 
     const threadMatch = pathname.match(/^\/api\/threads\/([^/]+)(?:\/(approve|stop|compact|restore|followup))?$/);
     if (threadMatch) {
-      const threadId = decodeURIComponent(threadMatch[1]);
+      let threadId;
+      try {
+        threadId = decodeURIComponent(threadMatch[1]);
+      } catch {
+        throw new HttpError(400, '无效的线程编号');
+      }
       const action = threadMatch[2];
 
       if (!action && req.method === 'GET') {
@@ -140,86 +269,89 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (action === 'followup' && req.method === 'POST') {
-        if (!checkRateLimit(req, 35)) {
-          return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
-        }
+        if (!checkRateLimit(req, 40)) return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
         const body = await readBody(req);
         const thread = await harness.followUp({
           threadId,
           question: body.question,
           faultMode: body.faultMode || null,
-          apiKeyOverride: body.apiKeyOverride || '',
+          apiKeyOverride: getByokKeyFromReq(req, body),
           asyncRun: body.async !== false
         });
-        return sendJson(res, 200, {
-          thread: serializeThread(thread),
-          threads: store.listThreads()
-        });
+        return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads() });
       }
 
       if (action === 'approve' && req.method === 'POST') {
+        if (!checkRateLimit(req, 40)) return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
         const body = await readBody(req);
         const thread = await harness.resolveApproval({
           threadId,
           decision: body.decision || 'approve',
-          apiKeyOverride: body.apiKeyOverride || '',
+          apiKeyOverride: getByokKeyFromReq(req, body),
           asyncRun: body.async !== false
         });
-        return sendJson(res, 200, {
-          thread: serializeThread(thread),
-          threads: store.listThreads()
-        });
+        return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads() });
       }
 
       if (action === 'stop' && req.method === 'POST') {
+        if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+        verifyMutatingRequest(req);
         const thread = harness.requestStop(threadId);
-        return sendJson(res, 200, {
-          thread: serializeThread(thread),
-          threads: store.listThreads()
-        });
+        return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads() });
       }
 
       if (action === 'compact' && req.method === 'POST') {
+        if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+        verifyMutatingRequest(req);
         const result = harness.manualCompact(threadId);
-        return sendJson(res, 200, {
-          thread: serializeThread(result.thread),
-          compaction: result.compaction
-        });
+        return sendJson(res, 200, { thread: serializeThread(result.thread), compaction: result.compaction });
       }
 
       if (action === 'restore' && req.method === 'POST') {
+        if (!checkRateLimit(req, 30)) return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
         const body = await readBody(req);
         const thread = await harness.restoreCheckpoint({
           threadId,
           ckptId: body.ckptId,
           resume: Boolean(body.resume),
           faultMode: body.faultMode || null,
-          apiKeyOverride: body.apiKeyOverride || '',
+          apiKeyOverride: getByokKeyFromReq(req, body),
           asyncRun: body.async !== false
         });
-        return sendJson(res, 200, {
-          thread: serializeThread(thread),
-          threads: store.listThreads()
-        });
+        return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads() });
       }
     }
 
     if (pathname === '/api/memory' && req.method === 'PATCH') {
+      if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
       const body = await readBody(req);
       const memory = store.updateMemory(body);
       return sendJson(res, 200, { memory });
     }
 
     if (pathname === '/api/memory/theses' && req.method === 'POST') {
+      if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
       const body = await readBody(req);
       const thesis = store.addThesis(body);
       return sendJson(res, 200, { thesis, memory: store.getMemory() });
     }
 
-    if (pathname === '/api/proactive/run' && req.method === 'POST') {
-      if (!checkRateLimit(req, 30)) {
-        return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
+    const delThesisMatch = pathname.match(/^\/api\/memory\/theses\/([^/]+)$/);
+    if (delThesisMatch && req.method === 'DELETE') {
+      if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+      verifyMutatingRequest(req);
+      let idOrCode;
+      try {
+        idOrCode = decodeURIComponent(delThesisMatch[1]);
+      } catch {
+        throw new HttpError(400, '无效的标的标识');
       }
+      const deleted = store.deleteThesis(idOrCode);
+      return sendJson(res, 200, { deleted, memory: store.getMemory() });
+    }
+
+    if (pathname === '/api/proactive/run' && req.method === 'POST') {
+      if (!checkRateLimit(req, 30)) return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
       const body = await readBody(req);
       const entry = await runThesisWatch({
         store,
@@ -234,32 +366,66 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/proactive/feedback' && req.method === 'POST') {
+      if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
       const body = await readBody(req);
       const out = store.recordProactiveFeedback(body.logId, body.feedback);
       return sendJson(res, 200, { ...out, proactiveLog: store.listProactiveLog() });
     }
 
-    // Static assets
-    const rel = pathname === '/' ? '/index.html' : pathname;
-    const resolved = path.resolve(PUBLIC_DIR, `.${rel}`);
-    if (!resolved.startsWith(PUBLIC_DIR)) {
-      res.writeHead(403);
+    // Static assets (GET/HEAD only, strict path containment against prefix & symlink traversal)
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return sendJson(res, 405, { error: 'Method Not Allowed' });
+    }
+    let decodedRel;
+    try {
+      decodedRel = decodeURIComponent(pathname === '/' ? '/index.html' : pathname);
+    } catch {
+      return sendJson(res, 400, { error: 'Bad Request' });
+    }
+    if (decodedRel.includes('\0')) {
+      return sendJson(res, 400, { error: 'Bad Request' });
+    }
+    const candidate = path.resolve(PUBLIC_DIR, `.${decodedRel}`);
+    const relFromPublic = path.relative(PUBLIC_DIR, candidate);
+    if (relFromPublic.startsWith('..') || path.isAbsolute(relFromPublic)) {
+      res.writeHead(403, SECURITY_HEADERS);
       return res.end('Forbidden');
     }
     try {
-      const data = await fs.readFile(resolved);
-      const ext = path.extname(resolved);
-      res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
-      return res.end(data);
+      const realPublic = await fs.realpath(PUBLIC_DIR);
+      const realFile = await fs.realpath(candidate);
+      const realRel = path.relative(realPublic, realFile);
+      if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+        res.writeHead(403, SECURITY_HEADERS);
+        return res.end('Forbidden');
+      }
+      const st = await fs.stat(realFile);
+      if (!st.isFile()) {
+        res.writeHead(404, SECURITY_HEADERS);
+        return res.end('Not Found');
+      }
+      const data = await fs.readFile(realFile);
+      const ext = path.extname(realFile);
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': MIME[ext] || 'application/octet-stream'
+      });
+      return res.end(req.method === 'HEAD' ? undefined : data);
     } catch {
-      res.writeHead(404);
+      res.writeHead(404, SECURITY_HEADERS);
       return res.end('Not Found');
     }
   } catch (err) {
-    return sendJson(res, 500, { error: err.message || 'Internal Server Error' });
+    const status = err instanceof HttpError || Number.isInteger(err?.statusCode) ? err.statusCode : 500;
+    const msg = status < 500 ? err.message : '服务处理异常，请稍后重试';
+    if (status >= 500) console.error('[server error]', err?.message);
+    return sendJson(res, status, { error: msg });
   }
 });
 
+server.headersTimeout = 30000;
+server.requestTimeout = 135000;
+
 server.listen(CONFIG.port, '0.0.0.0', () => {
-  console.log(`Invest X Buddy v2 listening on http://0.0.0.0:${CONFIG.port}`);
+  console.log(`Invest X Buddy v3.1 listening on http://0.0.0.0:${CONFIG.port}`);
 });

@@ -1,7 +1,22 @@
 import { CONFIG } from '../config.mjs';
 
 let cachedSessionId = null;
+let initPromise = null;
 let rpcId = 1;
+let nextDispatchAt = 0;
+const MIN_GAP_MS = 450;
+
+/**
+ * Token-bucket pacing: spaces outgoing dispatches by MIN_GAP_MS without
+ * head-of-line blocking subsequent callers for full 24s response durations.
+ */
+async function paceDispatch() {
+  const now = Date.now();
+  const scheduled = Math.max(now, nextDispatchAt);
+  nextDispatchAt = scheduled + MIN_GAP_MS;
+  const wait = scheduled - now;
+  if (wait > 0) await new Promise(r => setTimeout(r, wait));
+}
 
 async function mcpPost(payload, sessionId = null) {
   if (!CONFIG.ifindMcpUrl || !CONFIG.ifindMcpAuth) {
@@ -15,7 +30,7 @@ async function mcpPost(payload, sessionId = null) {
   if (sessionId) headers['Mcp-Session-Id'] = sessionId;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 22000);
+  const timer = setTimeout(() => controller.abort(), 24000);
   try {
     const res = await fetch(CONFIG.ifindMcpUrl, {
       method: 'POST',
@@ -25,17 +40,20 @@ async function mcpPost(payload, sessionId = null) {
     });
     clearTimeout(timer);
     const sid = res.headers.get('mcp-session-id') || res.headers.get('Mcp-Session-Id') || sessionId;
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
     const text = await res.text();
     if (!res.ok) {
-      throw new Error(`iFinD MCP HTTP ${res.status}: ${text.slice(0, 180)}`);
+      const err = new Error(`iFinD MCP HTTP ${res.status}: ${text.slice(0, 180)}`);
+      err.httpStatus = res.status;
+      throw err;
     }
     let jsonText = text.trim();
-    if (jsonText.includes('data:')) {
+    if (contentType.includes('text/event-stream') || /^event:|^data:/m.test(jsonText)) {
       const dataLines = jsonText
-        .split('\n')
+        .split(/\r?\n/)
         .filter(l => l.startsWith('data:'))
         .map(l => l.slice(5).trim())
-        .filter(Boolean);
+        .filter(l => l && l !== '[DONE]');
       if (dataLines.length > 0) jsonText = dataLines[dataLines.length - 1];
     }
     const parsed = jsonText ? JSON.parse(jsonText) : {};
@@ -49,44 +67,70 @@ async function mcpPost(payload, sessionId = null) {
   }
 }
 
+/**
+ * Single-flight session initialization (prevents concurrent initialize storm on cold start).
+ */
 async function ensureSession() {
   if (cachedSessionId) return cachedSessionId;
-  const { sid } = await mcpPost({
-    jsonrpc: '2.0',
-    id: rpcId++,
-    method: 'initialize',
-    params: {
-      protocolVersion: '2024-11-05',
-      capabilities: {},
-      clientInfo: { name: 'invest-x-buddy', version: '2.0.0' }
-    }
-  });
-  cachedSessionId = sid;
-  return cachedSessionId;
+  if (!initPromise) {
+    initPromise = (async () => {
+      await paceDispatch();
+      const { sid } = await mcpPost({
+        jsonrpc: '2.0',
+        id: rpcId++,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'invest-x-buddy', version: '3.2.0' }
+        }
+      });
+      cachedSessionId = sid;
+      return cachedSessionId;
+    })().finally(() => {
+      initPromise = null;
+    });
+  }
+  return await initPromise;
+}
+
+function isRateLimitPayload(normalized) {
+  const txt = JSON.stringify(normalized?.raw?.payload || '');
+  return /status:\s*429|请求过于频繁|rate.?limit/i.test(txt);
 }
 
 export async function callIfindTool(toolName, args = {}) {
-  let sid = await ensureSession();
-  try {
-    const { result } = await mcpPost({
-      jsonrpc: '2.0',
-      id: rpcId++,
-      method: 'tools/call',
-      params: { name: toolName, arguments: args }
-    }, sid);
-    return normalizeMcpResult(toolName, args, result);
-  } catch (err) {
-    // Re-initialize once if session expired
-    cachedSessionId = null;
-    sid = await ensureSession();
-    const { result } = await mcpPost({
-      jsonrpc: '2.0',
-      id: rpcId++,
-      method: 'tools/call',
-      params: { name: toolName, arguments: args }
-    }, sid);
-    return normalizeMcpResult(toolName, args, result);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const sid = await ensureSession();
+    await paceDispatch();
+    try {
+      const { result } = await mcpPost({
+        jsonrpc: '2.0',
+        id: rpcId++,
+        method: 'tools/call',
+        params: { name: toolName, arguments: args }
+      }, sid);
+      const normalized = normalizeMcpResult(toolName, args, result);
+      if (isRateLimitPayload(normalized)) {
+        if (attempt === 0) {
+          await new Promise(r => setTimeout(r, 1100));
+          continue;
+        }
+        throw new Error('iFinD MCP 触发频控限流（429），已降级跳过');
+      }
+      return normalized;
+    } catch (err) {
+      const msg = String(err.message || '');
+      const isSessionErr = err.httpStatus === 401 || err.httpStatus === 404 || /session|expired|not initialized/i.test(msg);
+      if (isSessionErr) cachedSessionId = null;
+      if (attempt === 0 && !/400|Invalid arguments/i.test(msg)) {
+        await new Promise(r => setTimeout(r, 750));
+        continue;
+      }
+      throw err;
+    }
   }
+  throw new Error(`iFinD MCP ${toolName} 调用失败`);
 }
 
 function normalizeMcpResult(toolName, args, result) {
@@ -96,7 +140,7 @@ function normalizeMcpResult(toolName, args, result) {
   try {
     parsed = JSON.parse(textParts);
   } catch {
-    parsed = { text: textParts.slice(0, 4000) };
+    parsed = { text: textParts.slice(0, 4500) };
   }
   return {
     source: '同花顺 iFinD MCP',
@@ -104,6 +148,6 @@ function normalizeMcpResult(toolName, args, result) {
     asOf: new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }).replace(/\//g, '-') + ' +08:00',
     unit: '结构化文本 / 指标',
     caliber: `iFinD MCP 工具 ${toolName} 实时返回`,
-    raw: { args, truncated: textParts.length > 4000, payload: parsed }
+    raw: { args, truncated: textParts.length > 4500, payload: parsed }
   };
 }

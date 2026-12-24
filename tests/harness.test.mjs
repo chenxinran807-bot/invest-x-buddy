@@ -9,6 +9,12 @@ import { ResearchHarness } from '../server/engine/harness.mjs';
 import { evaluateGoalCompliance, auditReportCompliance } from '../server/engine/compliance.mjs';
 import { LiveToolRegistry } from '../server/engine/toolRegistry.mjs';
 import { analyzeTradesAgainstBars } from '../server/engine/tradeReview.mjs';
+import { routeArchetype } from '../server/engine/archetypeRouter.mjs';
+import { computeValuationModel, scanAnomalies, toNumInYi, extractIfindCapitalFlow } from '../server/engine/quantEngine.mjs';
+import { extractTargetCandidates } from '../server/engine/researchBoard.mjs';
+import { runCriticVerification } from '../server/engine/critic.mjs';
+import { compactMessages } from '../server/engine/context.mjs';
+import { formatReportLabel } from '../server/providers/fuyao.mjs';
 
 function makeTempStore() {
   const f = path.join(os.tmpdir(), `ixb-test-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
@@ -17,7 +23,6 @@ function makeTempStore() {
 
 function makeStubTools() {
   const reg = new LiveToolRegistry();
-  // Replace network handlers with fast deterministic stubs while preserving real permission tiers & fault logic
   const map = {
     fuyao_search_ticker: async ({ query }) => ({
       source: '扶摇 API', endpoint: '/api/meta/tickers/search', asOf: '2026-12-24 15:00:00 +08:00',
@@ -40,8 +45,8 @@ function makeStubTools() {
     },
     fuyao_financial_indicators: async ({ thscode }, faultMode) => {
       const base = {
-        source: '扶摇 API', endpoint: '/api/a-share/financials/indicators', asOf: '2026-3',
-        unit: '%', caliber: '三季报财务指标', raw: { thscode, report: '2026-3', indicators: { sale_gross_margin: '62.5', index_weighted_avg_roe: '11.2' } }
+        source: '扶摇 API', endpoint: '/api/a-share/financials/indicators', asOf: '2026三季报',
+        unit: '%', caliber: '三季报财务指标', raw: { thscode, report: '2026-3', reportLabel: '2026三季报', indicators: { sale_gross_margin: '62.5', index_weighted_avg_roe: '11.2' } }
       };
       if (faultMode === 'missing_fields') {
         return { ...base, quality: 'MISSING_FIELDS', warnings: ['毛利率与 ROE 缺失'], raw: { ...base.raw, indicators: { sale_gross_margin: null, index_weighted_avg_roe: null } } };
@@ -98,17 +103,16 @@ test('1. 主链路：真实 Agent Loop -> 工具调用 -> 高成本审批暂停 
         message: {
           role: 'assistant',
           content: JSON.stringify({
-            headline: '寒武纪(688256.SH)估值与公告核验摘要',
+            headline: '寒武纪高估值与负现金流并存，盈利兑现节奏决定定价',
             targetThscode: '688256.SH',
             targetName: '寒武纪',
             summary: '已完成行情、估值与公告交叉核验。',
             kpis: [{ label: '最新价', value: '¥888.82', sub: '-0.69%', evidenceId: 'E2', rawField: 'last_price' }],
-            bullPoints: [{ text: '三季报公告显示营收增长', evidenceIds: ['E4'] }],
-            bearPoints: [{ text: 'PCF_TTM 为负 (-2314.86x)，现金流承压', evidenceIds: ['E3'] }],
-            claims: [
-              { kind: 'FACT', text: '寒武纪最新价 888.82 元，PE_TTM 134.07 倍。', evidenceIds: ['E2', 'E3'] },
-              { kind: 'INFERENCE', text: '高估值倍数与负经营现金流并存，需持续关注盈利兑现节奏。', evidenceIds: ['E3'] },
-              { kind: 'UNCERTAINTY', text: '研发投入与下游交付周期存在不确定性。', evidenceIds: [] }
+            drivers: [{ title: '营收放量', kind: 'FACT', text: '三季报公告显示营收增长', evidenceIds: ['E4'] }],
+            risks: [{ title: '现金流承压', kind: 'FACT', text: 'PCF_TTM 为负 (-2314.86x)', evidenceIds: ['E3'] }],
+            logicChain: [
+              { stage: '现状', kind: 'FACT', text: '寒武纪最新价 888.82 元，PE_TTM 134.07 倍。', evidenceIds: ['E2', 'E3'] },
+              { stage: '推演', kind: 'INFERENCE', text: '高估值倍数与负经营现金流并存，需持续关注盈利兑现节奏。', evidenceIds: ['E3'] }
             ],
             suggestedTheses: ['跟踪 PCF_TTM 现金流改善信号']
           })
@@ -122,7 +126,7 @@ test('1. 主链路：真实 Agent Loop -> 工具调用 -> 高成本审批暂停 
     let thread = await harness.startResearch({ goal: '分析寒武纪最新行情与公告' });
     assert.equal(thread.status, 'AWAITING_APPROVAL');
     assert.equal(thread.pendingApproval?.toolName, 'ifind_search_notice');
-    assert.equal(thread.contextStats.l1ClearedCount, 0, '未消费的当前轮工具结果不应被提前清理');
+    assert.equal(thread.contextStats.l1ClearedCount, 0);
 
     const ckptBeforeApproval = thread.checkpoints[thread.checkpoints.length - 1].id;
     thread = await harness.resolveApproval({ threadId: thread.id, decision: 'approve' });
@@ -130,9 +134,8 @@ test('1. 主链路：真实 Agent Loop -> 工具调用 -> 高成本审批暂停 
     assert.equal(thread.report.degraded, false);
     assert.equal(thread.report.audit.passed, true);
     assert.equal(thread.evidence.length, 4);
-    assert.ok(thread.contextStats.l1ClearedCount >= 1, '已消费的历史轮次工具结果应触发 L1 Tool Result Clearing');
+    assert.ok(thread.contextStats.l1ClearedCount >= 1);
 
-    // Checkpoint restore test
     const restored = await harness.restoreCheckpoint({ threadId: thread.id, ckptId: ckptBeforeApproval, resume: false });
     assert.equal(restored.status, 'AWAITING_APPROVAL');
     assert.equal(restored.evidence.length, 3);
@@ -172,9 +175,9 @@ test('2. 故障注入（tool_failure / missing_fields / stale_conflict）：显�
               targetName: '寒武纪',
               summary: '存在异常字段。',
               kpis: [],
-              bullPoints: [],
-              bearPoints: [],
-              claims: [{ kind: 'UNCERTAINTY', text: '部分数据源异常，已降级处理。', evidenceIds: ['E1'] }],
+              drivers: [],
+              risks: [{ title: '数据异常', kind: 'UNCERTAINTY', text: '部分数据源异常，已降级处理。', evidenceIds: ['E1'] }],
+              logicChain: [{ stage: '降级边界', kind: 'UNCERTAINTY', text: '部分数据源异常，已降级处理。', evidenceIds: ['E1'] }],
               suggestedTheses: []
             })
           },
@@ -217,41 +220,166 @@ test('3. 停止规则：触及最大步数上限安全中止并输出保守摘�
   }
 });
 
-test('4. 合规边界：拦截涨跌预测与买卖建议，核验器捕获违规措辞/无证据事实/静默降级', () => {
-  const pre = evaluateGoalCompliance('请预测宁德时代明天一定会涨还是跌，并给出直接买入价');
-  assert.equal(pre.compliant, false);
-  assert.equal(pre.reframed, true);
-  assert.ok(pre.hits.length >= 2);
+test('4. 合规边界与全树 Critic 审校：拦截建仓点位/目标价/翻倍股，并递归清洗新增字段', () => {
+  for (const badGoal of [
+    '请预测宁德时代明天一定会涨还是跌，并给出直接买入价',
+    '给一下药明康德的建仓点位和止损位设在多少',
+    '推荐几只翻倍股，目标价多少'
+  ]) {
+    const pre = evaluateGoalCompliance(badGoal);
+    assert.equal(pre.compliant, false, `应拦截：${badGoal}`);
+    assert.equal(pre.reframed, true);
+  }
 
-  const badAudit = auditReportCompliance(
-    {
-      degraded: false,
-      claims: [{ kind: 'FACT', text: '明天必涨，强烈推荐买入', evidenceIds: [] }]
-    },
-    [{ id: 'E1', quality: 'FAILED' }]
-  );
-  assert.equal(badAudit.passed, false);
-  assert.ok(badAudit.issues.some(i => i.code === 'PROHIBITED_ADVICE'));
-  assert.ok(badAudit.issues.some(i => i.code === 'UNGROUNDED_FACT'));
-  assert.ok(badAudit.issues.some(i => i.code === 'SILENT_DEGRADATION'));
+  const report = {
+    headline: '明天必涨，强烈推荐买入',
+    priceInHeadline: '目标价看至 120 元，稳赚不赔',
+    forwardScenario: { coreFactor: '订单', quantEstimate: '建议建仓等待翻倍', evidenceIds: ['E1', 'E99'] },
+    technicalView: { capitalFlow: '资金流入', turnWeakCondition: '止损位设在 35 元', evidenceIds: ['E1'] },
+    kpis: [{ label: '最新价', value: '¥40', evidenceId: 'E88' }],
+    drivers: [{ title: '驱动', kind: 'FACT', text: '基本面改善', evidenceIds: [] }],
+    degraded: false
+  };
+  const { report: fixed } = runCriticVerification(report, [{ id: 'E1', quality: 'OK' }]);
+  assert.equal(fixed.audit.passed, true, `全树清洗后应通过审校，当前问题：${JSON.stringify(fixed.audit.issues)}`);
+  assert.deepEqual(fixed.forwardScenario.evidenceIds, ['E1']);
+  assert.equal(fixed.kpis[0].evidenceId, null, '无效 KPI 证据编号不应错绑给 E1');
+  assert.equal(fixed.drivers[0].kind, 'INFERENCE', '无证据编号的 FACT 应降级为 INFERENCE');
 });
 
-test('5. 交易行为复盘：确定性核算追涨杀跌区间分位与做 T 净盈亏', () => {
+test('5. 交易行为复盘：同时支持正T(先买后卖)与反T(先卖后买)，且不静默篡改用户价格', () => {
   const bars = [
-    { date: '12-01', open: 100, high: 102, low: 98, close: 100 },
-    { date: '12-02', open: 100, high: 120, low: 100, close: 118 },
-    { date: '12-05', open: 116, high: 117, low: 101, close: 102 },
-    { date: '12-08', open: 103, high: 112, low: 102, close: 110 }
+    { date: '12-01', fullDate: '2026-12-01', open: 100, high: 102, low: 98, close: 100 },
+    { date: '12-02', fullDate: '2026-12-02', open: 100, high: 120, low: 100, close: 118 },
+    { date: '12-05', fullDate: '2026-12-05', open: 116, high: 117, low: 101, close: 102 },
+    { date: '12-08', fullDate: '2026-12-08', open: 103, high: 112, low: 102, close: 110 }
   ];
   const trades = [
-    { id: 'T1', date: '2026-12-02', thscode: '688256.SH', name: '测试股', side: 'BUY', price: 118, shares: 100 },
-    { id: 'T2', date: '2026-12-05', thscode: '688256.SH', name: '测试股', side: 'SELL', price: 102, shares: 100 },
-    { id: 'T3', date: '2026-12-08', thscode: '688256.SH', name: '测试股', side: 'BUY', price: 110, shares: 100 }
+    // Positive-T on stock A: buy 100, sell 118 -> profit
+    { id: 'P1', date: '2026-12-01', thscode: '300502.SZ', name: '正T股', side: 'BUY', price: 100, shares: 100 },
+    { id: 'P2', date: '2026-12-02', thscode: '300502.SZ', name: '正T股', side: 'SELL', price: 118, shares: 100 },
+    // Reverse-T on stock B: sell 102, buy 110 -> loss
+    { id: 'R1', date: '2026-12-05', thscode: '688256.SH', name: '反T股', side: 'SELL', price: 102, shares: 100 },
+    { id: 'R2', date: '2026-12-08', thscode: '688256.SH', name: '反T股', side: 'BUY', price: 110, shares: 100 },
+    // Diverged price check: should keep 500 and emit priceWarning instead of silently overwriting
+    { id: 'W1', date: '2026-12-08', thscode: '600519.SH', name: '除权测试', side: 'BUY', price: 500, shares: 100 }
   ];
-  const res = analyzeTradesAgainstBars(trades, { '688256.SH': bars });
-  assert.equal(res.chasingCount, 2, '高位追涨与大涨追回均应被识别');
-  assert.equal(res.panicSellCount, 1, '低位杀跌应被识别');
-  assert.equal(res.tSummary.pairCount, 1);
-  assert.equal(res.tSummary.winCount, 0, '低卖高接做飞应判定为做T失败');
-  assert.ok(res.tSummary.netPnlYuan < 0);
+  const res = analyzeTradesAgainstBars(trades, { '300502.SZ': bars, '688256.SH': bars, '600519.SH': bars });
+  assert.equal(res.tSummary.pairCount, 2);
+  assert.equal(res.tSummary.positiveTCount, 1);
+  assert.equal(res.tSummary.reverseTCount, 1);
+  assert.equal(res.tSummary.winCount, 1);
+  const wDiag = res.tradeDiagnostics.find(d => d.id === 'W1');
+  assert.equal(wDiag.effectivePrice, 500, '不应静默篡改用户录入价');
+  assert.ok(wDiag.priceWarning, '大幅偏离前复权行情时必须提示警告');
+});
+
+test('6. 量化引擎：万元单位换算、亏损股分支、负营收守卫、scanAnomalies 空指针免疫', () => {
+  assert.equal(toNumInYi('8500万元', '主力净流入'), 0.85);
+  assert.equal(toNumInYi('-3200', '主力净流入额（单位：万元）'), -0.32);
+  assert.equal(toNumInYi('280.48', '总市值（单位：亿元）'), 280.48);
+
+  const cf = extractIfindCapitalFlow({
+    data: { answer: '|日期|主力净流入额（单位：万元）|换手率（单位：%）|\n|---|---|---|\n|20261224|5000|3.2|\n|20261223|-2000|2.8|' }
+  });
+  assert.equal(cf.net5dYi, 0.3);
+
+  // Loss-making company must enter loss branch (never "保守折价")
+  const lossModel = computeValuationModel({
+    marketCapYi: 100, peTtm: -20, psTtm: 10, revenueAnnualYi: 10, profitAnnualYi: -5, netMarginPct: -50
+  });
+  assert.equal(lossModel.available, true);
+  assert.equal(lossModel.isLossMaking, true);
+  assert.equal(lossModel.useRevenueMode, true);
+  assert.ok(lossModel.reversePriceIn.verdict.includes('亏损'));
+
+  // Negative revenue must be rejected cleanly
+  const negRev = computeValuationModel({ marketCapYi: 100, revenueAnnualYi: -5, profitAnnualYi: -10 });
+  assert.equal(negRev.available, false);
+
+  // Null financialTrend must NOT throw TypeError
+  const anom = scanAnomalies({ financialTrend: null, valuation: { pe_ttm: -15, pcf_ttm: -80 }, technicals: null, capitalFlow: null });
+  assert.ok(anom.some(a => a.code === 'CASHFLOW_QUALITY_GAP'));
+});
+
+test('7. 多股实体提取、行业意图分流、商业模式路由与报告期翻译', () => {
+  const pair = extractTargetCandidates('对比贵州茅台和五粮液的估值和现金流');
+  assert.equal(pair.isSectorOnly, false);
+  assert.deepEqual(pair.candidates.map(c => c.query), ['贵州茅台', '五粮液']);
+
+  const pharma = extractTargetCandidates('新华制药怎么样');
+  assert.equal(pharma.candidates[0]?.query, '新华制药', '停用词不应破坏新华制药');
+
+  const sector = extractTargetCandidates('AI制药板块有哪些机会');
+  assert.equal(sector.isSectorOnly, true);
+
+  assert.equal(routeArchetype({ targetName: '昭衍新药', targetThscode: '603127.SH' }).id, 'BIO_CRO_ASSET');
+  assert.equal(formatReportLabel('2026-3'), '2026三季报');
+  assert.equal(formatReportLabel('2025-4'), '2025年报');
+});
+
+test('8. L2 上下文压缩协议安全：绝不拆散 tool_calls 配对且保留黑板', () => {
+  const msgs = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'goal' },
+    { role: 'user', _pinned: true, content: 'PINNED_BLACKBOARD_' + 'x'.repeat(200) },
+    { role: 'assistant', content: 'a1 ' + 'y'.repeat(500) },
+    { role: 'user', content: 'q1 ' + 'z'.repeat(500) },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'tc1', function: { name: 'f1', arguments: '{}' } }, { id: 'tc2', function: { name: 'f2', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'tc1', content: 'res1' },
+    { role: 'tool', tool_call_id: 'tc2', content: 'res2' }
+  ];
+  compactMessages(msgs, [], 'manual');
+  assert.ok(msgs.some(m => m._pinned), '必须完整保留 _pinned 黑板消息');
+  // Every tool message must still have its assistant(tool_calls) before it
+  const firstToolIdx = msgs.findIndex(m => m.role === 'tool');
+  assert.ok(firstToolIdx > 0 && Array.isArray(msgs[firstToolIdx - 1]?.tool_calls), '不能拆散 assistant(tool_calls) 与 tool 消息配对');
+  assert.ok(!msgs.slice(1).some(m => m.role === 'system'), '不应在对话中间插入 system 角色');
+});
+
+test('9. Store 原子写盘、自选删除与基线数值防 XSS 消毒', () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    const th = store.addThesis({
+      thscode: '603127.SH',
+      name: '昭衍新药',
+      assumptions: ['跟踪实验室主业扣非净利率'],
+      baseline: { price: '<img src=x onerror=alert(1)>', pe_ttm: 26.5 }
+    });
+    assert.equal(th.baseline.price, null, '非法非数值 price 必须被消毒为 null');
+    assert.equal(th.baseline.pe_ttm, 26.5);
+    assert.equal(store.deleteThesis(th.id), true);
+    assert.equal(store.getMemory().theses.length, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('10. Iteration 2 边界保护：口语前缀提取、超期交易绝不错配今日、合规硬阻断且跳过用户提问', () => {
+  assert.deepEqual(extractTargetCandidates('分析中芯国际').candidates.map(c => c.query), ['中芯国际']);
+  assert.deepEqual(extractTargetCandidates('分析茅台和五粮液').candidates.map(c => c.query), ['茅台', '五粮液']);
+  assert.deepEqual(extractTargetCandidates('茅台和五粮液哪个更好').candidates.map(c => c.query), ['茅台', '五粮液']);
+
+  // Out-of-window old trade (2025-08-15) must NOT match onto 2026-12-08!
+  const bars = [
+    { date: '12-01', fullDate: '2026-12-01', open: 100, high: 102, low: 98, close: 100 },
+    { date: '12-08', fullDate: '2026-12-08', open: 103, high: 112, low: 102, close: 110 }
+  ];
+  const outRes = analyzeTradesAgainstBars(
+    [{ id: 'OLD', date: '2025-08-15', thscode: '688256.SH', name: '旧单', side: 'BUY', price: 80, shares: 100 }],
+    { '688256.SH': bars }
+  );
+  assert.equal(outRes.tradeDiagnostics[0].matchedDate, null, '超出行情窗口的旧交易绝不能静默错配到今天');
+  assert.equal(outRes.tradeDiagnostics[0].tag, '行情缺失');
+
+  // Critic must skip user's raw question in qaHistory while hard-blocking residual prohibited model outputs
+  const rep = {
+    headline: '强烈推荐，建议抄底，建议仓位 30%',
+    qaHistory: [{ question: '能不能建议抄底强烈推荐？', answer: '建议止损，目标价必达' }],
+    degraded: false
+  };
+  const { report: audited } = runCriticVerification(rep, [{ id: 'E1', quality: 'OK' }]);
+  assert.equal(audited.audit.passed, true);
+  assert.equal(audited.qaHistory[0].question, '能不能建议抄底强烈推荐？', '不得篡改用户原提问');
+  assert.ok(!/建议止损|目标价必达/.test(audited.qaHistory[0].answer));
 });

@@ -12,15 +12,39 @@ let state = {
   highlightedEvId: null,
   quotedText: '',
   searchQuery: '',
-  watchSubTab: 'watch', // 'watch' | 'review'
+  watchSubTab: 'watch',
+  researchMode: 'fast',
+  chartRange: '60d',
+  sandboxOverrides: {},
+  isRecording: false,
   pollTimer: null
 };
 
+function showToast(msg, type = 'info') {
+  const root = $('toastRoot');
+  if (!root) return;
+  const el = document.createElement('div');
+  el.className = `toast-item ${type === 'err' ? 'err' : ''}`;
+  el.textContent = msg;
+  root.appendChild(el);
+  setTimeout(() => { el.remove(); }, 2800);
+}
+
+function getByokKey() {
+  return ($('byokKeyInput')?.value || '').trim();
+}
+
 async function api(url, opts = {}) {
+  const { withByok = false, ...fetchOpts } = opts;
+  const headers = { 'Content-Type': 'application/json', ...(fetchOpts.headers || {}) };
+  if (withByok) {
+    const byok = getByokKey();
+    if (byok) headers['X-LLM-API-Key'] = byok;
+  }
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
-    ...opts,
-    body: opts.body ? JSON.stringify(opts.body) : undefined
+    ...fetchOpts,
+    headers,
+    body: fetchOpts.body ? JSON.stringify(fetchOpts.body) : undefined
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -29,15 +53,21 @@ async function api(url, opts = {}) {
 
 function escapeHtml(s) {
   return String(s ?? '')
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function fmtNumText(val) {
   return String(val ?? '').replace(/^-/, '−');
 }
 
-function getByokKey() {
-  return ($('byokKeyInput')?.value || '').trim();
+function dirClass(val) {
+  const n = Number(String(val ?? '').replace(/[,%亿万元倍+\s]/g, '').replace(/^−/, '-'));
+  if (!Number.isFinite(n) || n === 0) return '';
+  return n > 0 ? 'is-up' : 'is-down';
 }
 
 function isRunningStatus(st) {
@@ -68,9 +98,8 @@ function startPolling(threadId) {
 
 function setMobileTab(tab) {
   $('appShell').dataset.mobileTab = tab;
-  $('navResearch').classList.toggle('active', tab === 'research');
-  $('navWatch').classList.toggle('active', tab === 'watch');
-  $('navHarness').classList.toggle('active', tab === 'harness');
+  $('navResearch')?.classList.toggle('active', tab === 'research');
+  $('navWatch')?.classList.toggle('active', tab === 'watch');
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
@@ -95,11 +124,97 @@ function focusEvidence(evId) {
   state.highlightedEvId = evId;
   openInspectorTab('evidence');
   renderEvidence();
-  const node = document.querySelector(`[data-ev-id="${evId}"]`);
-  if (node) node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const cards = document.querySelectorAll('[data-ev-id]');
+  for (const node of cards) {
+    if (node.dataset.evId === evId) {
+      node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      break;
+    }
+  }
+}
+
+/**
+ * 100% synchronized client mirror of backend quantEngine.computeValuationModel
+ * (respects useRevenueMode / isLossMaking / isHighMarginDistorted identically).
+ */
+function calcLocalValuation(baseInputs, growth3YPct, targetNetMarginPct, targetPe) {
+  const r = (n, d = 1) => Math.round(n * (10 ** d)) / (10 ** d);
+  const mcap = Number(baseInputs.marketCapYi);
+  const baseRev = Number(baseInputs.baseRevTtmYi);
+  const effectiveBaseProf = baseInputs.effectiveBaseProfitYi != null ? Number(baseInputs.effectiveBaseProfitYi) : null;
+  const useRevMode = Boolean(baseInputs.useRevenueMode);
+  const g0 = Number(growth3YPct);
+  const m0 = Number(targetNetMarginPct);
+  const pe0 = Number(targetPe);
+
+  const mk = (name, dg, dm, dpe, isBase = false) => {
+    const g = Math.max(-20, g0 + dg);
+    const m = Math.max(1, Math.min(65, m0 + dm));
+    const exitPe = Math.max(5, pe0 + dpe);
+    const rev3y = r(baseRev * ((1 + g / 100) ** 3), 2);
+    const profit3y = r(rev3y * (m / 100), 2);
+    const impliedPe3y = profit3y > 0 ? r(mcap / profit3y, 1) : null;
+    const estMcap3y = r(profit3y * exitPe, 1);
+    const upsidePct = mcap > 0 ? r(((estMcap3y / mcap) - 1) * 100, 1) : null;
+    return { name, isBase, growth3YPct: r(g, 1), netMarginPct: r(m, 1), exitPe: r(exitPe, 1), rev3yYi: rev3y, profit3yYi: profit3y, impliedPe3y, estMcap3yYi: estMcap3y, upsidePct };
+  };
+
+  const scenarios = [
+    mk('保守', -Math.max(5, Math.round(Math.abs(g0) * 0.4)), -3, -Math.max(3, Math.round(pe0 * 0.2))),
+    mk('中性', 0, 0, 0, true),
+    mk('乐观', Math.max(6, Math.round(Math.abs(g0) * 0.45)), 3, Math.max(3, Math.round(pe0 * 0.2)))
+  ];
+
+  const priceInProfitYi = r(mcap / pe0, 2);
+  const priceInRevNeedYi = r(priceInProfitYi / (m0 / 100), 2);
+  const priceInRevCagr = (baseRev > 0 && priceInRevNeedYi > 0)
+    ? r((((priceInRevNeedYi / baseRev) ** (1 / 3)) - 1) * 100, 1)
+    : null;
+  const rawProfitCagr = (!useRevMode && effectiveBaseProf && effectiveBaseProf > 0 && priceInProfitYi > 0)
+    ? r((((priceInProfitYi / effectiveBaseProf) ** (1 / 3)) - 1) * 100, 1)
+    : null;
+  const priceInCagr = rawProfitCagr != null && rawProfitCagr <= 250 ? rawProfitCagr : null;
+
+  let priceInLine = '';
+  if (useRevMode || priceInCagr == null) {
+    priceInLine = `按 ${pe0}x 稳态估值与 ${m0}% 净利率倒推，当前 ¥${mcap} 亿市值已计入 3 年后需实现营收 ¥${priceInRevNeedYi} 亿（年化增速 ${fmtNumText(priceInRevCagr)}%）、主业净利 ¥${priceInProfitYi} 亿。`;
+  } else {
+    priceInLine = `按 ${pe0}x 稳态估值倒推，当前 ¥${mcap} 亿市值已提前计价未来 3 年利润需达 ¥${priceInProfitYi} 亿（年化复合增速 ${fmtNumText(priceInCagr)}%）。`;
+  }
+
+  return { scenarios, priceInProfitYi, priceInCagr, priceInRevNeedYi, priceInRevCagr, priceInLine };
+}
+
+/**
+ * Conservative new-stock detection:
+ * NEVER misfires on short follow-ups ("毛利率怎么样" / "看看现金流" / "查一下公告" / "机构调研").
+ * Only switches to a fresh research thread when user supplies an explicit DIFFERENT 6-digit code,
+ * or explicitly asks to compare two other stocks ("对比茅台和五粮液") that don't mention current stock.
+ */
+function looksLikeNewStockSwitch(inputText, activeReport) {
+  if (!activeReport?.targetName || state.quotedText) return false;
+  const txt = inputText.trim();
+  const curName = activeReport.targetName.replace(/\*?ST/i, '');
+  const mentionsCurrent = txt.includes(curName) || (activeReport.targetThscode && txt.includes(activeReport.targetThscode.slice(0, 6)));
+  if (mentionsCurrent) return false;
+
+  // 1. Explicit different 6-digit A-share code
+  const codeMatch = txt.match(/\b(\d{6})\b/);
+  if (codeMatch && activeReport.targetThscode && !activeReport.targetThscode.startsWith(codeMatch[1])) {
+    return true;
+  }
+  // 2. Explicit head-to-head comparison of two OTHER companies (e.g. "对比茅台和五粮液")
+  if (/^(?:对比|比较)/.test(txt) && /(?:和|与|vs|PK)/i.test(txt)) {
+    return true;
+  }
+  return false;
 }
 
 async function bootstrap() {
+  // Hide voice button gracefully on browsers without Web Speech API so users never hit dead buttons
+  if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) {
+    $('voiceBtn')?.classList.add('hidden');
+  }
   const data = await api('/api/bootstrap');
   state.health = data.health;
   state.threads = data.threads || [];
@@ -108,10 +223,6 @@ async function bootstrap() {
   state.latestTradeReview = data.latestTradeReview || null;
   state.sampleTrades = data.sampleTrades || [];
   state.tools = data.tools || [];
-
-  if ($('tradeJsonInput') && state.sampleTrades.length) {
-    $('tradeJsonInput').value = JSON.stringify(state.sampleTrades, null, 2);
-  }
 
   if (state.threads.length > 0 && !state.activeThread) {
     await loadThread(state.threads[0].id);
@@ -135,7 +246,6 @@ async function loadThread(id) {
 function renderAll() {
   renderHeader();
   renderThreads();
-  renderMemory();
   renderThesisWatch();
   renderTradeReview();
   renderRunState();
@@ -162,17 +272,25 @@ function renderHeader() {
     $('providerStatusLine').textContent = `数据源：扶摇 ${p.fuyaoConfigured ? 'LIVE' : 'OFF'} · iFinD MCP ${p.ifindMcpConfigured ? 'LIVE' : 'OFF'} · 模型 ${p.llmModel || 'OFF'}`;
   }
 
+  const speedBtn = $('speedModeBtn');
+  if (speedBtn) {
+    const isDeep = state.researchMode === 'deep';
+    speedBtn.textContent = isDeep ? '深研' : '快研';
+    speedBtn.classList.toggle('deep', isDeep);
+  }
+
   $('goalInput').placeholder = state.quotedText
-    ? '针对已引用内容输入你的追问...'
+    ? '针对已引用内容追问...'
     : rep?.targetName
-      ? `划选上方文字可引用追问 ${rep.targetName}，或直接提问...`
-      : '输入任意 A 股公司名、代码或行业问题...';
+      ? `追问 ${rep.targetName}，或输入新股票名...`
+      : state.researchMode === 'deep'
+        ? '深度研报：输入任意 A 股或两只对比...'
+        : '输入任意 A 股、两只对比或投资问题...';
 
   renderComposerAssist();
 }
 
 function renderComposerAssist() {
-  // 1. Selection-to-Quote bar
   const qBar = $('quoteBar');
   if (state.quotedText) {
     qBar.classList.remove('hidden');
@@ -182,7 +300,6 @@ function renderComposerAssist() {
     $('quoteText').textContent = '';
   }
 
-  // 2. Predicted Next Prompts strip right above the input (NOT embedded inside report body!)
   const strip = $('predictStrip');
   const rep = state.activeThread?.report;
   const running = isRunningStatus(state.activeThread?.status);
@@ -201,9 +318,9 @@ function renderComposerAssist() {
     }));
   } else if (!state.activeThread) {
     predictions = [
-      { label: '寒武纪与国产算力同业对比', prompt: '分析寒武纪(688256.SH)的行业现状、财务兑现、同业估值对比与未来核心分歧点', isFollowup: false },
-      { label: '新易盛与光模块景气度', prompt: '分析新易盛(300502.SZ)及光模块同业的估值反差、行业热点与最新公告', isFollowup: false },
-      { label: '同花顺三季报盈利质量', prompt: '分析同花顺(300033.SZ)最新行情走势、财务盈利质量与三季报核心驱动', isFollowup: false }
+      { label: '昭衍新药 · 扣非与猴价重估', prompt: '分析昭衍新药(603127.SH)扣非主业与生物资产剪刀差、当前市值已计价预期与资金走势', isFollowup: false },
+      { label: '茅台 vs 五粮液对比', prompt: '对比贵州茅台和五粮液的估值、盈利质量、现金流与主力资金结构', isFollowup: false },
+      { label: '寒武纪 · 算力远期预期差', prompt: '分析寒武纪(688256.SH)远期盈利兑现、同业估值对比与主力资金结构', isFollowup: false }
     ];
   }
 
@@ -221,11 +338,8 @@ function renderComposerAssist() {
     btn.onclick = () => {
       const item = predictions[Number(btn.dataset.predIdx)];
       if (!item) return;
-      if (item.isFollowup && state.activeThread?.report) {
-        sendFollowUp(item.prompt);
-      } else {
-        startResearch(item.prompt);
-      }
+      if (item.isFollowup && state.activeThread?.report) sendFollowUp(item.prompt);
+      else startResearch(item.prompt);
     };
   });
 }
@@ -233,13 +347,16 @@ function renderComposerAssist() {
 const HUMAN_TOOL_LABELS = {
   fuyao_search_ticker: '确认公司证券代码',
   fuyao_quote_snapshot: '核对最新行情与成交表现',
-  fuyao_kline_daily: '拉取近期走势与量价结构',
+  fuyao_kline_daily: '测算近 1 年（250日）走势与均线结构',
   fuyao_valuation_snapshot: '查验市盈率、市净率与现金流估值',
-  fuyao_financial_indicators: '拆解最新定期报告盈利与现金流质量',
+  fuyao_financial_indicators: '拆解近 4 期财报盈利质量与扣非剪刀差',
   fuyao_notice_list: '梳理近期交易所正式公告',
+  quant_valuation_model: '运行确定性三档情景估值模型',
   subagent_peer_and_industry: '横向对比同业估值与行业景气度',
-  ifind_capital_flow: '查询近期主力资金流向与换手活跃度',
-  ifind_search_trending_news: '检索近期行业热点与市场舆情',
+  ifind_core_financials: '核对总市值与最新营收/归母/扣非净利润',
+  ifind_capital_flow: '核查近 5 日主力资金净流入与融资变化',
+  ifind_institutional_research: '查阅上市公司最新机构调研纪要',
+  ifind_search_trending_news: '检索近期行业热点与市场催化',
   ifind_search_edb: '查阅宏观与行业景气指标',
   ifind_search_notice: '深度检索公司公告原文细节'
 };
@@ -252,7 +369,9 @@ function renderRunState() {
   const st = state.activeThread?.status || 'IDLE';
   const running = isRunningStatus(st);
   const stoppable = ['PLANNING', 'EXECUTING', 'AWAITING_APPROVAL'].includes(st);
+  // Swap Send and Stop buttons cleanly so mobile composer never crowds
   $('runBtn').disabled = running;
+  $('runBtn').classList.toggle('hidden', stoppable);
   $('stopBtn').disabled = !stoppable;
   $('stopBtn').classList.toggle('hidden', !stoppable);
   $('runningBanner').classList.toggle('hidden', !running);
@@ -260,9 +379,8 @@ function renderRunState() {
     const plan = state.activeThread?.plan || [];
     const lastStep = plan[plan.length - 1];
     const lastNote = (state.activeThread?.narrative || []).filter(n => n.type === 'note').at(-1)?.text;
-    const msg = lastStep
-      ? `正在${humanToolLabel(lastStep.tool)}...`
-      : (lastNote || '正在梳理研究思路并查验公开数据...');
+    const msg = lastNote
+      || (lastStep ? `正在${humanToolLabel(lastStep.tool)}...` : '正在并行核验行情、多期财报、资金流向与估值模型...');
     $('runningText').textContent = msg;
   }
 }
@@ -271,17 +389,17 @@ function renderThreads() {
   const q = state.searchQuery.toLowerCase();
   const filtered = !q
     ? state.threads
-    : state.threads.filter(t => `${t.title} ${t.goal}`.toLowerCase().includes(q));
+    : state.threads.filter(t => `${t.title} ${t.goal} ${t.targetName || ''} ${t.targetThscode || ''}`.toLowerCase().includes(q));
 
   const renderList = list => !list.length
     ? `<div class="micro" style="padding:4px 0;">${q ? '没有匹配的历史研究' : '暂无历史研究'}</div>`
     : list.map(t => `
-      <div class="item-box clickable ${state.activeThread?.id === t.id ? 'active' : ''}" data-tid="${t.id}">
+      <div class="item-box clickable ${state.activeThread?.id === t.id ? 'active' : ''}" data-tid="${escapeHtml(t.id)}">
         <div class="item-meta-row" style="margin-bottom:2px;">
           <strong style="font-weight:500;line-height:1.4;font-size:12.5px;">${escapeHtml(t.title)}</strong>
           <span class="badge ${t.status === 'COMPLETED' ? 'badge-ok' : t.status === 'DEGRADED' || t.status === 'STOPPED' ? 'badge-err' : t.status === 'AWAITING_APPROVAL' ? 'badge-warn' : 'badge-run'}">${t.status === 'COMPLETED' ? '已完成' : t.status === 'AWAITING_APPROVAL' ? '待确认' : t.status === 'DEGRADED' ? '已降级' : t.status === 'STOPPED' ? '已停止' : '研究中'}</span>
         </div>
-        <div class="micro">${t.evidenceCount} 条数据出处</div>
+        <div class="micro">${t.mode === 'deep' ? '深研 · ' : ''}${Number(t.evidenceCount) || 0} 条数据出处</div>
       </div>
     `).join('');
 
@@ -302,24 +420,14 @@ function renderThreads() {
   }
 }
 
-function renderMemory() {
-  const mem = state.memory;
-  if (!mem) return;
-  $('memoryView').innerHTML = `
-    <div class="item-box">
-      <div class="micro">自选股</div>
-      <div style="font-family:var(--mono);font-size:11.5px;margin-top:2px;color:var(--ink);">${escapeHtml((mem.watchlist || []).join(' · ')) || '未配置'}</div>
-      <div class="micro" style="margin-top:6px;">看重指标</div>
-      <div style="font-size:12px;margin-top:2px;color:var(--ink-2);">${escapeHtml(mem.preferredCaliber || '')}</div>
-    </div>
-  `;
-}
-
 function renderThesisWatch() {
   const mem = state.memory;
   if (!mem) return;
   const thresh = mem.proactivePreferences?.silenceThresholdPct ?? 2.0;
   $('silenceThreshBadge').textContent = `波动阈值 ±${thresh}%`;
+  if ($('memorySummaryLine')) {
+    $('memorySummaryLine').textContent = `看重口径：${mem.preferredCaliber || '默认估值与现金流口径'}`;
+  }
 
   const q = state.searchQuery.toLowerCase();
   const quickBox = $('quickSearchAction');
@@ -327,7 +435,7 @@ function renderThesisWatch() {
   if (q && quickBox) {
     quickBox.classList.remove('hidden');
     quickBox.innerHTML = `<div class="quick-research-row" id="goSearchResearch"><span>↳ 直接研究「<strong>${escapeHtml(state.searchQuery)}</strong>」</span><span class="micro">立即分析 →</span></div>`;
-    $('goSearchResearch').onclick = () => startResearch(`全面分析 ${state.searchQuery} 的最新行情、估值、财务兑现与核心分歧点`);
+    $('goSearchResearch').onclick = () => startResearch(`全面分析 ${state.searchQuery} 的商业模式、当前市值已计价预期、多期财报异动与资金走势`);
   } else if (quickBox) {
     quickBox.classList.add('hidden');
     quickBox.innerHTML = '';
@@ -347,50 +455,92 @@ function renderThesisWatch() {
     const hasDelta = log?.status === 'DELTA_CARD';
     const statusLabel = !log ? '已跟踪' : hasDelta ? '有新变化' : '平静';
     const statusCls = !log ? 'badge-muted' : hasDelta ? 'badge-warn' : 'badge-ok';
+    const priceNum = th.baseline?.price != null && Number.isFinite(Number(th.baseline.price)) ? Number(th.baseline.price).toFixed(2) : null;
+    const chgNum = th.baseline?.pctChg != null && Number.isFinite(Number(th.baseline.pctChg)) ? Number(th.baseline.pctChg) : null;
+    const peNum = th.baseline?.pe_ttm != null && Number.isFinite(Number(th.baseline.pe_ttm)) ? Number(th.baseline.pe_ttm).toFixed(1) : null;
+
     return `
-      <div class="board-card ${hasDelta ? 'has-delta' : ''}">
+      <div class="board-card ${hasDelta ? 'has-delta' : ''}" data-watch-code="${escapeHtml(th.thscode)}" data-watch-name="${escapeHtml(th.name)}">
         <div class="board-head">
           <div>
             <strong style="font-size:13.5px;">${escapeHtml(th.name)}</strong>
             <span class="micro" style="font-family:var(--mono);margin-left:4px;">${escapeHtml(th.thscode)}</span>
           </div>
-          <span class="badge ${statusCls}">${statusLabel}</span>
+          <div class="btn-row" style="gap:4px;">
+            <span class="badge ${statusCls}">${statusLabel}</span>
+            <button class="del-thesis-btn" data-del-thesis="${escapeHtml(th.id)}" title="移出跟踪" aria-label="移出跟踪">✕</button>
+          </div>
         </div>
         <div class="board-metrics">
-          <div><span>参考价</span>${th.baseline?.price != null ? `¥${th.baseline.price}` : '待核验'}</div>
-          <div><span>PE</span>${th.baseline?.pe_ttm != null ? `${Number(th.baseline.pe_ttm).toFixed(1)}x` : '—'}</div>
+          <div><span>最新价</span>${priceNum ? `¥${escapeHtml(priceNum)}` : '待核验'}${chgNum != null ? ` <em class="${dirClass(chgNum)}" style="font-style:normal;">${chgNum >= 0 ? `+${chgNum.toFixed(2)}%` : `−${Math.abs(chgNum).toFixed(2)}%`}</em>` : ''}</div>
+          <div><span>市盈率</span>${peNum ? `${escapeHtml(peNum)}x` : '—'}</div>
         </div>
         <ul class="board-points">
           ${(th.assumptions || []).slice(0, 2).map(a => `<li>${escapeHtml(a)}</li>`).join('')}
         </ul>
       </div>
     `;
-  }).join('') || `<div class="micro">${q ? '看板中无匹配标的，可点上方直接研究' : '暂无跟踪标的'}</div>`;
+  }).join('') || `<div class="micro">${q ? '看板中无匹配标的，可点上方直接研究' : '暂无跟踪标的（在简报右上角点「加入跟踪」即可加入）'}</div>`;
 
-  $('proactiveLogList').innerHTML = (state.proactiveLog || []).slice(0, 2).map(item => `
+  // Delete button handler (stopPropagation so it doesn't open research)
+  $('thesisList').querySelectorAll('[data-del-thesis]').forEach(btn => {
+    btn.onclick = async e => {
+      e.stopPropagation();
+      try {
+        const res = await api(`/api/memory/theses/${encodeURIComponent(btn.dataset.delThesis)}`, { method: 'DELETE' });
+        state.memory = res.memory;
+        renderThesisWatch();
+        showToast('已移出自选跟踪');
+      } catch (err) {
+        showToast(`移除失败：${err.message}`, 'err');
+      }
+    };
+  });
+
+  // Card click: open existing latest research thread first; only run new research if none exists!
+  $('thesisList').querySelectorAll('[data-watch-code]').forEach(card => {
+    card.onclick = () => {
+      const code = card.dataset.watchCode;
+      const name = card.dataset.watchName;
+      const existing = state.threads.find(t => t.targetThscode === code || (t.title || '').includes(name));
+      if (existing) {
+        loadThread(existing.id);
+        showToast(`已打开 ${name} 最近简报`);
+      } else {
+        startResearch(`全面分析 ${name}(${code}) 的商业模式、当前市值已计价预期、多期财报异动与资金走势`);
+      }
+    };
+  });
+
+  $('proactiveLogList').innerHTML = (state.proactiveLog || []).slice(0, 3).map(item => `
     <div class="item-box ${item.status === 'SILENT' ? 'silent-card' : 'delta-card'}">
       <div class="item-meta-row" style="margin-bottom:2px;">
-        <strong style="font-size:11.5px;">${item.status === 'SILENT' ? '无实质变化（已静默）' : `${escapeHtml(item.name || '')} · 发现新变化`}</strong>
-        <span class="micro">${item.ts.slice(11, 16)}</span>
+        <strong style="font-size:11.5px;">${item.status === 'SILENT' ? `${escapeHtml(item.name || '')} · 无实质变化` : `${escapeHtml(item.name || '')} · 发现新变化`}</strong>
+        <span class="micro">${escapeHtml((item.ts || '').slice(11, 16))}</span>
       </div>
       <div class="micro" style="color:var(--ink-2);line-height:1.45;">${escapeHtml(item.summary)}</div>
       ${(item.deltas || []).map(d => `<div class="micro" style="margin-top:4px;color:var(--warn-text);">• ${escapeHtml(d.text)}</div>`).join('')}
       <div class="btn-row" style="margin-top:6px;">
-        <button class="btn btn-xs" data-fb-id="${item.id}" data-fb="helpful">有用</button>
-        <button class="btn btn-xs" data-fb-id="${item.id}" data-fb="too_noisy">太频繁</button>
+        <button class="btn btn-xs" data-fb-id="${escapeHtml(item.id)}" data-fb="helpful">有用</button>
+        <button class="btn btn-xs" data-fb-id="${escapeHtml(item.id)}" data-fb="too_noisy">太频繁</button>
       </div>
     </div>
   `).join('');
 
   document.querySelectorAll('[data-fb-id]').forEach(btn => {
     btn.onclick = async () => {
-      const res = await api('/api/proactive/feedback', {
-        method: 'POST',
-        body: { logId: btn.dataset.fbId, feedback: btn.dataset.fb }
-      });
-      state.proactiveLog = res.proactiveLog;
-      if (state.memory) state.memory.proactivePreferences = res.proactivePreferences;
-      renderThesisWatch();
+      try {
+        const res = await api('/api/proactive/feedback', {
+          method: 'POST',
+          body: { logId: btn.dataset.fbId, feedback: btn.dataset.fb }
+        });
+        state.proactiveLog = res.proactiveLog;
+        if (state.memory) state.memory.proactivePreferences = res.proactivePreferences;
+        renderThesisWatch();
+        showToast(btn.dataset.fb === 'too_noisy' ? '已调高提醒阈值，减少打扰' : '已记录反馈');
+      } catch (err) {
+        showToast(err.message, 'err');
+      }
     };
   });
 }
@@ -400,23 +550,28 @@ function renderTradeReview() {
   if (!box) return;
   const rev = state.latestTradeReview;
   if (!rev) {
-    box.innerHTML = '<div class="micro" style="padding:6px 0;">暂无复盘记录。可在下方粘贴自己的成交记录，或直接点击「开始交易复盘」使用匿名构造样本体验。</div>';
+    box.innerHTML = '<div class="micro" style="padding:4px 0;">粘贴你的成交明细，或点右上角「填入示例」体验真实 K 线行为复盘。</div>';
     return;
   }
   const m = rev.metrics || {};
   const ts = m.tSummary || {};
-  const pnl = ts.netPnlYuan ?? 0;
-  const pnlCls = pnl > 0 ? 'is-up' : pnl < 0 ? 'is-down' : '';
+  const pnl = Number(ts.netPnlYuan ?? 0);
+  const pnlCls = dirClass(pnl);
+
+  const degradedHtml = rev.degraded
+    ? `<div class="alert alert-danger"><strong>行情拉取异常（已降级）：</strong>${escapeHtml((rev.degradationReasons || ['历史行情缺失']).join('；'))}</div>`
+    : '';
 
   box.innerHTML = `
+    ${degradedHtml}
     <div class="review-kpi">
       <div class="review-kpi-box">
         <div class="micro">追涨 / 杀跌</div>
-        <div class="review-kpi-val">${m.chasingCount || 0} / ${m.panicSellCount || 0} 次</div>
+        <div class="review-kpi-val">${Number(m.chasingCount) || 0} / ${Number(m.panicSellCount) || 0} 次</div>
       </div>
       <div class="review-kpi-box">
         <div class="micro">做 T 胜率</div>
-        <div class="review-kpi-val">${ts.winRatePct != null ? `${ts.winRatePct}%` : '—'}</div>
+        <div class="review-kpi-val">${ts.winRatePct != null ? `${Number(ts.winRatePct)}%` : '—'}</div>
       </div>
       <div class="review-kpi-box">
         <div class="micro">做 T 净增厚</div>
@@ -425,13 +580,13 @@ function renderTradeReview() {
     </div>
 
     ${ts.pairs?.length ? `
-      <div class="micro" style="font-weight:600;color:var(--ink);margin:8px 0 4px;">做 T 效果核算（对比持股不动）</div>
+      <div class="micro" style="font-weight:600;color:var(--ink);margin:8px 0 4px;">做 T 效果核算（共 ${ts.pairCount} 笔：正T ${ts.positiveTCount || 0} / 反T ${ts.reverseTCount || 0}）</div>
       <div class="stack-list" style="margin-bottom:10px;">
         ${ts.pairs.map(p => `
           <div class="item-box">
-            <div style="display:flex;justify-content:space-between;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
               <strong>${escapeHtml(p.name)} · ${escapeHtml(p.kind)}</strong>
-              <span class="badge ${p.success ? 'badge-ok' : 'badge-err'}">${p.success ? '做对了' : '做飞了'}</span>
+              <span class="badge ${p.success ? 'badge-up' : 'badge-down'}">${p.success ? '正增厚' : '负损耗'}</span>
             </div>
             <div class="micro" style="margin-top:3px;color:var(--ink-2);">${escapeHtml(fmtNumText(p.summary))}</div>
           </div>
@@ -441,16 +596,20 @@ function renderTradeReview() {
 
     <div class="micro" style="font-weight:600;color:var(--ink);margin:8px 0 4px;">逐笔位置诊断（对照近 20 日真实区间）</div>
     <div style="margin-bottom:10px;">
-      ${(m.tradeDiagnostics || []).map(d => `
-        <div class="trade-row">
-          <div>
-            <strong>${escapeHtml(d.name)} ${d.side === 'BUY' ? '买' : '卖'} ¥${d.effectivePrice ?? d.price}</strong>
-            <span class="micro"> (${escapeHtml(d.date)})</span>
-            <div class="micro" style="color:var(--ink-2);">${escapeHtml(fmtNumText(d.verdict))}</div>
+      ${(m.tradeDiagnostics || []).map(d => {
+        const displayPrice = Number.isFinite(Number(d.effectivePrice ?? d.price)) ? Number(d.effectivePrice ?? d.price) : '—';
+        return `
+          <div class="trade-row">
+            <div>
+              <strong>${escapeHtml(d.name)} ${d.side === 'BUY' ? '买' : '卖'} ¥${escapeHtml(displayPrice)}</strong>
+              <span class="micro"> (${escapeHtml(d.date || '日期缺失')})</span>
+              <div class="micro" style="color:var(--ink-2);">${escapeHtml(fmtNumText(d.verdict))}</div>
+              ${d.priceWarning ? `<div class="micro" style="color:var(--warn-text);margin-top:2px;">⚠ ${escapeHtml(d.priceWarning)}</div>` : ''}
+            </div>
+            <span class="badge ${d.tag.includes('追涨') || d.tag.includes('杀跌') ? 'badge-warn' : d.tag.includes('低位') || d.tag.includes('高位') ? 'badge-ok' : 'badge-muted'}">${escapeHtml(d.tag)}</span>
           </div>
-          <span class="badge ${d.tag.includes('追涨') || d.tag.includes('杀跌') ? 'badge-err' : d.tag.includes('低位') || d.tag.includes('高位') ? 'badge-ok' : 'badge-muted'}">${escapeHtml(d.tag)}</span>
-        </div>
-      `).join('')}
+        `;
+      }).join('')}
     </div>
 
     ${rev.disciplineAdvice?.length ? `
@@ -464,7 +623,7 @@ function renderTradeReview() {
         `).join('')}
       </div>
     ` : ''}
-    <div class="micro" style="margin-top:8px;">说明：基于匿名构造示例记录与扶摇真实历史 K 线核算，仅用于交易习惯复盘，不构成具体买卖建议。</div>
+    <div class="micro" style="margin-top:8px;">${escapeHtml(rev.complianceNotice || '说明：仅用于历史交易习惯复盘，不构成具体买卖建议。')}</div>
   `;
 }
 
@@ -475,7 +634,7 @@ function renderApproval() {
   box.classList.remove('hidden');
   box.innerHTML = `
     <div class="approval-title">需要你确认后再继续</div>
-    <div style="font-size:13px;color:var(--ink);">下一步将<strong>${escapeHtml(humanToolLabel(p.toolName))}</strong>（涉及深度公告检索，预估查询成本 ¥${p.estCostCny}）</div>
+    <div style="font-size:13px;color:var(--ink);">下一步将<strong>${escapeHtml(humanToolLabel(p.toolName))}</strong>（涉及深度公告检索，预估查询成本 ¥${escapeHtml(p.estCostCny)}）</div>
     <div class="micro">你可以同意继续核验原文细节，或跳过此步仅基于已核验数据生成简报。</div>
     <div class="btn-row" style="margin-top:4px;">
       <button id="btnApprove" class="btn btn-primary btn-xs">同意继续</button>
@@ -498,11 +657,9 @@ function renderPlan() {
   const ok = plan.filter(s => s.status === 'completed').length;
   $('planMeta').textContent = `已完成 ${ok} 项公开数据核验`;
 
-  // Keep collapsed by default once finished; while running show clean human thought steps only
   const det = $('narrativeDetails');
   if (det) det.open = isRunningStatus(t?.status) && !t?.report;
 
-  // Deduplicate consecutive identical notes and display human-readable thought steps (NO raw tool/field codes)
   const items = [];
   for (const item of narrative) {
     if (item.type === 'user') {
@@ -511,12 +668,13 @@ function renderPlan() {
       items.push(`<div class="narr-note">${escapeHtml(item.text)}</div>`);
     } else if (item.type === 'tool') {
       const isBad = item.status !== 'ok';
+      const evIdEsc = escapeHtml(item.evidenceId || '');
       items.push(`<div class="tool-row ${isBad ? 'degraded' : ''}">
         <div class="tool-row-left">
           <span>${isBad ? '⚠' : '✓'}</span>
           <span style="color:var(--ink);font-size:12px;">${escapeHtml(humanToolLabel(item.tool))}</span>
         </div>
-        ${item.evidenceId ? `<button class="eye-btn" data-cite="${item.evidenceId}">原文 ${item.evidenceId}</button>` : ''}
+        ${evIdEsc ? `<button class="eye-btn" data-cite="${evIdEsc}">原文 ${evIdEsc}</button>` : ''}
       </div>`);
     }
   }
@@ -525,70 +683,212 @@ function renderPlan() {
 }
 
 function renderKlineChart(chart) {
-  const bars = chart?.bars || [];
+  const allShort = chart?.bars || [];
+  const all1y = chart?.bars1y || allShort;
+  const bars = state.chartRange === '1y'
+    ? all1y
+    : state.chartRange === '30d'
+      ? allShort.slice(-30)
+      : allShort;
   if (!bars.length) return '';
 
-  const w = 660, priceTop = 16, priceBot = 156, volTop = 172, volBot = 216, padL = 50, padR = 54;
-  const vals = bars.flatMap(b => [b.close, b.ma5]);
+  // Responsive SVG viewBox + dynamic left padding for 4-digit high-price stocks (e.g. 1526.8)
+  const isMobile = window.innerWidth < 640;
+  const w = isMobile ? 420 : 660;
+  const priceTop = 16, priceBot = 148, volTop = 164, volBot = 204;
+  const axisFont = isMobile ? 11.5 : 10.5;
+
+  const vals = bars.flatMap(b => [b.close, b.ma5, b.ma20].filter(v => v != null));
   const minV = Math.min(...vals) * 0.985, maxV = Math.max(...vals) * 1.015, span = maxV - minV || 1;
+  const padL = maxV >= 1000 ? (isMobile ? 54 : 58) : (isMobile ? 44 : 50);
+  const padR = isMobile ? 56 : 58;
   const maxVol = Math.max(...bars.map(b => Number(b.volume || 0)), 1);
   const xAt = i => padL + (i / Math.max(1, bars.length - 1)) * (w - padL - padR);
   const yAt = v => priceTop + ((maxV - v) / span) * (priceBot - priceTop);
 
   const pts = bars.map((b, i) => `${xAt(i).toFixed(1)},${yAt(b.close).toFixed(1)}`).join(' ');
-  const maPts = bars.map((b, i) => `${xAt(i).toFixed(1)},${yAt(b.ma5).toFixed(1)}`).join(' ');
+  const ma5Pts = bars.map((b, i) => `${xAt(i).toFixed(1)},${yAt(b.ma5 ?? b.close).toFixed(1)}`).join(' ');
+  const ma20Pts = bars
+    .map((b, i) => (b.ma20 != null ? `${xAt(i).toFixed(1)},${yAt(b.ma20).toFixed(1)}` : null))
+    .filter(Boolean)
+    .join(' ');
   const areaPts = `${xAt(0).toFixed(1)},${priceBot} ${pts} ${xAt(bars.length - 1).toFixed(1)},${priceBot}`;
 
   const ticks = [0, 0.5, 1].map(t => {
     const val = minV + span * (1 - t);
     const y = priceTop + t * (priceBot - priceTop);
     return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#ECEAE6"/>
-            <text x="${padL - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#73716B">${val.toFixed(1)}</text>`;
+            <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="${axisFont}" fill="#73716B">${val.toFixed(1)}</text>`;
   }).join('');
 
-  const barW = Math.max(4, Math.min(13, ((w - padL - padR) / Math.max(bars.length, 1)) * 0.56));
+  const barW = Math.max(2, Math.min(10, ((w - padL - padR) / Math.max(bars.length, 1)) * 0.56));
   const volBars = bars.map((b, i) => {
     const vh = (Number(b.volume || 0) / maxVol) * (volBot - volTop);
     const isUp = Number(b.close) >= Number(b.open ?? b.close);
-    return `<rect x="${(xAt(i) - barW / 2).toFixed(1)}" y="${(volBot - vh).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1.5, vh).toFixed(1)}" fill="${isUp ? '#C0605A' : '#5A9470'}" opacity="0.55"/>`;
+    return `<rect x="${(xAt(i) - barW / 2).toFixed(1)}" y="${(volBot - vh).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1.5, vh).toFixed(1)}" fill="${isUp ? '#C0605A' : '#5A9470'}" opacity="0.6"/>`;
   }).join('');
 
-  const step = Math.max(1, Math.floor(bars.length / 4));
+  const step = Math.max(1, Math.floor(bars.length / (isMobile ? 3 : 4)));
   const xLabels = bars.map((b, i) => (i % step === 0 || i === bars.length - 1)
-    ? `<text x="${xAt(i).toFixed(1)}" y="234" text-anchor="middle" font-size="10.5" fill="#73716B">${b.date}</text>` : ''
+    ? `<text x="${xAt(i).toFixed(1)}" y="222" text-anchor="middle" font-size="${axisFont}" fill="#73716B">${escapeHtml(state.chartRange === '1y' ? (b.fullDate || b.date).slice(2) : b.date)}</text>` : ''
   ).join('');
 
   const last = bars[bars.length - 1];
   const lx = xAt(bars.length - 1), ly = yAt(last.close);
+  const evIdEsc = escapeHtml(chart.evidenceId || '');
 
   return `
     <div class="chart-wrap">
       <div class="chart-head">
         <div class="chart-title">${escapeHtml(chart.title)}</div>
-        <div class="chart-unit">日线 · ${bars.length}日 · 前复权 · CNY <button class="cite" data-cite="${chart.evidenceId}">[${chart.evidenceId}]</button></div>
+        <div class="chart-tf-bar">
+          <button class="tf-btn ${state.chartRange === '30d' ? 'active' : ''}" data-tf="30d">30日</button>
+          <button class="tf-btn ${state.chartRange === '60d' ? 'active' : ''}" data-tf="60d">60日</button>
+          <button class="tf-btn ${state.chartRange === '1y' ? 'active' : ''}" data-tf="1y">近1年</button>
+          ${evIdEsc ? `<button class="cite" data-cite="${evIdEsc}">[${evIdEsc}]</button>` : ''}
+        </div>
       </div>
       <div class="chart-legend">
         <span class="legend-item"><i class="legend-line" style="background:#1A1A19;"></i>前复权收盘</span>
         <span class="legend-item"><i class="legend-line" style="border-top:1.5px dashed #8A5A12;height:0;"></i>MA5</span>
-        <span class="legend-item"><i class="legend-line" style="background:#C0605A;height:6px;width:8px;opacity:.6;"></i>成交量</span>
+        <span class="legend-item"><i class="legend-line" style="background:#0A7AFF;"></i>MA20</span>
+        <span class="legend-item"><i class="legend-line" style="background:#C0605A;height:6px;width:5px;"></i><i class="legend-line" style="background:#5A9470;height:6px;width:5px;"></i>红涨绿跌量能</span>
       </div>
-      <svg viewBox="0 0 ${w} 242" class="chart-svg">
+      <svg viewBox="0 0 ${w} 230" class="chart-svg">
         <defs><linearGradient id="quietArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#1A1A19" stop-opacity="0.08"/><stop offset="100%" stop-color="#1A1A19" stop-opacity="0"/></linearGradient></defs>
         ${ticks}
         <polygon points="${areaPts}" fill="url(#quietArea)"/>
-        <polyline points="${maPts}" fill="none" stroke="#8A5A12" stroke-width="1.35" stroke-dasharray="4,3"/>
+        ${ma20Pts ? `<polyline points="${ma20Pts}" fill="none" stroke="#0A7AFF" stroke-width="1.35" opacity="0.82"/>` : ''}
+        <polyline points="${ma5Pts}" fill="none" stroke="#8A5A12" stroke-width="1.2" stroke-dasharray="4,3"/>
         <polyline points="${pts}" fill="none" stroke="#1A1A19" stroke-width="1.9"/>
         <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="3.2" fill="#0A7AFF"/>
-        <rect x="${(lx + 5).toFixed(1)}" y="${(ly - 9).toFixed(1)}" width="46" height="18" rx="4" fill="#0A7AFF"/>
-        <text x="${(lx + 28).toFixed(1)}" y="${(ly + 3.5).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="600" fill="#FFFFFF">${last.close.toFixed(1)}</text>
+        <rect x="${(lx + 4).toFixed(1)}" y="${(ly - 10).toFixed(1)}" width="48" height="20" rx="4" fill="#0A7AFF"/>
+        <text x="${(lx + 28).toFixed(1)}" y="${(ly + 3.5).toFixed(1)}" text-anchor="middle" font-size="${axisFont}" font-weight="600" fill="#FFFFFF">${last.close.toFixed(1)}</text>
         <line x1="${padL}" y1="${volBot}" x2="${w - padR}" y2="${volBot}" stroke="#ECEAE6"/>
         ${volBars}
         ${xLabels}
       </svg>
       <div class="chart-footnote">
-        <div>来源：${escapeHtml(chart.source)}（${chart.evidenceId}）｜ 时点：${escapeHtml(chart.asOf)}</div>
-        <div>口径：${escapeHtml(chart.caliber)}（量能副图零基线）</div>
+        <div>来源：${escapeHtml(chart.source)}（${evIdEsc}）｜ 时点：${escapeHtml(chart.asOf)}</div>
       </div>
+    </div>
+  `;
+}
+
+function renderScenarioCardsHtml(scenarios) {
+  return scenarios.map(sc => {
+    const upCls = sc.upsidePct > 0 ? 'is-up' : sc.upsidePct < 0 ? 'is-down' : '';
+    return `
+      <div class="scenario-box ${sc.isBase ? 'is-base' : ''}">
+        <div class="scenario-name">
+          <span>${escapeHtml(sc.name)}</span>
+          <span class="${upCls}" style="font-family:var(--mono);" title="情景假设偏离度（非目标涨幅）">${sc.upsidePct != null ? `${sc.upsidePct >= 0 ? '+' : '−'}${Math.abs(sc.upsidePct)}%` : '—'}</span>
+        </div>
+        <div class="scenario-pe">${sc.impliedPe3y != null ? `${sc.impliedPe3y}x` : '—'} <span class="micro" style="font-weight:400;">远期PE</span></div>
+        <div class="scenario-sub">
+          增速 ${sc.growth3YPct}% · 净利率 ${sc.netMarginPct}%<br/>
+          3年净利 ¥${sc.profit3yYi}亿
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderValuationSandboxHtml(rep, threadId) {
+  const vm = rep.valuationModel;
+  if (!vm?.available || !vm.inputs) return '';
+  const ov = state.sandboxOverrides[threadId] || {};
+  const gVal = ov.growth3YPct ?? vm.inputs.growth3YPct;
+  const mVal = ov.targetNetMarginPct ?? vm.inputs.targetNetMarginPct;
+  const peVal = ov.targetPe ?? vm.inputs.targetPe;
+
+  // Dynamic slider bounds so high-growth / low-margin stocks never clip initial values
+  const gMin = Math.min(-15, Math.floor(vm.inputs.growth3YPct - 15));
+  const gMax = Math.max(60, Math.ceil(vm.inputs.growth3YPct + 25));
+  const mMin = 1;
+  const mMax = Math.max(55, Math.ceil(vm.inputs.targetNetMarginPct + 15));
+  const peMin = 6;
+  const peMax = Math.max(65, Math.ceil(vm.inputs.targetPe + 20));
+
+  const live = calcLocalValuation(vm.inputs, gVal, mVal, peVal);
+
+  return `
+    <div id="valSandbox">
+      <div class="item-meta-row" style="margin-bottom:6px;">
+        <div class="item-meta-left">
+          <strong style="font-size:12.5px;">${escapeHtml(vm.modelModeLabel || '交互式估值沙盘')}</strong>
+          <span class="kind-tag kind-infer">情景假设偏离度</span>
+        </div>
+        <div class="btn-row">
+          <button id="resetSandboxBtn" class="btn btn-xs">重置</button>
+          <button id="askSandboxBtn" class="btn btn-xs btn-primary">按此假设追问</button>
+        </div>
+      </div>
+      <div class="micro" style="color:var(--ink-2);margin-bottom:6px;">
+        基准：总市值 ¥${vm.inputs.marketCapYi} 亿 · TTM营收约 ¥${vm.inputs.baseRevTtmYi} 亿${vm.inputs.baseProfitTtmYi != null ? ` · TTM净利约 ¥${fmtNumText(vm.inputs.baseProfitTtmYi)} 亿` : ''}
+      </div>
+      ${vm.isCyclicalWarning ? `<div class="micro" style="color:var(--warn-text);background:var(--warn-bg);border:1px solid #EAE0C8;padding:6px 9px;border-radius:8px;margin-bottom:8px;">周期股提示：当前市净率 PB 约 ${vm.inputs.pbMrq ?? '—'}x，景气高点不宜直接线性外推 PE，建议结合商品周期与 PB 分位交叉判断。</div>` : ''}
+
+      <!-- Scenarios Placed ABOVE Sliders so mobile thumb dragging watches numbers update live in view! -->
+      <div id="sbScenarios" class="scenario-grid">
+        ${renderScenarioCardsHtml(live.scenarios)}
+      </div>
+
+      <div class="sandbox-sliders">
+        <div class="slider-field">
+          <div class="slider-label"><span>3年营收年化增速</span><strong id="sbGrowthVal">${gVal}%</strong></div>
+          <input id="sbGrowth" type="range" min="${gMin}" max="${gMax}" step="1" value="${gVal}" />
+        </div>
+        <div class="slider-field">
+          <div class="slider-label"><span>3年后稳态净利率</span><strong id="sbMarginVal">${mVal}%</strong></div>
+          <input id="sbMargin" type="range" min="${mMin}" max="${mMax}" step="1" value="${mVal}" />
+        </div>
+        <div class="slider-field">
+          <div class="slider-label"><span>参考稳态市盈率</span><strong id="sbPeVal">${peVal}x</strong></div>
+          <input id="sbPe" type="range" min="${peMin}" max="${peMax}" step="1" value="${peVal}" />
+        </div>
+      </div>
+
+      <div id="sbPriceInLine" class="micro" style="color:var(--ink);background:var(--fill);padding:7px 10px;border-radius:8px;line-height:1.5;">
+        <strong>反推当前市值预期：</strong>${escapeHtml(live.priceInLine)}
+      </div>
+      <div class="micro" style="margin-top:6px;">${escapeHtml(vm.formulaNote || '说明：纯敏感性情景测算，百分比为情景假设偏离度，不构成目标涨幅或收益承诺。')}</div>
+    </div>
+  `;
+}
+
+function renderFinancialTrendHtml(ft) {
+  if (!ft?.rows?.length) return '';
+  return `
+    <div class="table-wrap">
+      <div class="table-head">
+        <strong style="font-size:12.5px;">多期财报质量体检（拆穿账面水分）</strong>
+        <span class="micro">最新 ${escapeHtml(ft.latestReport)}</span>
+      </div>
+      <div class="table-scroll">
+        <table class="fin-table">
+          <thead>
+            <tr>
+              <th>报告期</th><th>营收同比</th><th>净利同比</th><th>毛利率</th><th>ROE</th><th>扣非ROE</th><th>净利含金量</th><th>负债率</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${ft.rows.map(r => `
+              <tr>
+                <td>${escapeHtml(r.report)}</td>
+                <td class="${dirClass(r.revYoy)}">${r.revYoy != null ? `${r.revYoy >= 0 ? '+' : '−'}${Math.abs(r.revYoy)}%` : '—'}</td>
+                <td class="${dirClass(r.profitYoy)}">${r.profitYoy != null ? `${r.profitYoy >= 0 ? '+' : '−'}${Math.abs(r.profitYoy)}%` : '—'}</td>
+                <td>${r.grossMargin != null ? `${r.grossMargin}%` : '—'}</td>
+                <td>${r.roe != null ? `${fmtNumText(r.roe)}%` : '—'}</td>
+                <td>${r.deductRoe != null ? `${fmtNumText(r.deductRoe)}%` : '—'}</td>
+                <td>${r.cashContent != null ? `${fmtNumText(r.cashContent)}%` : '—'}</td>
+                <td>${r.debtRatio != null ? `${r.debtRatio}%` : '—'}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+      <div class="table-foot">注：左滑查看全部列（首列已冻结）。重点看「ROE vs 扣非ROE」剪刀差与「净利含金量（钱真到没到手）」。</div>
     </div>
   `;
 }
@@ -599,6 +899,21 @@ function renderArtifact() {
   const box = $('artifactBody');
   $('pinThesisBtn').disabled = !rep?.targetThscode;
   $('exportMdBtn').disabled = !rep;
+
+  const isTracked = Boolean(rep?.targetThscode && state.memory?.theses?.some(x => x.thscode === rep.targetThscode));
+  $('pinThesisBtn').textContent = isTracked ? '已跟踪 ✓' : '加入跟踪';
+
+  const badgeArea = $('memoMetaBadges');
+  if (badgeArea) {
+    if (rep) {
+      const modeLabel = rep.mode === 'deep' ? '深度研报' : '快速研判';
+      const archTag = rep.archetype?.shortTag ? `<span class="badge badge-muted">${escapeHtml(rep.archetype.shortTag)}</span>` : '';
+      const scoreTag = rep.criticGate ? `<span class="badge ${rep.criticGate.fullyClean ? 'badge-ok' : 'badge-warn'}">${rep.criticGate.fullyClean ? `✓ ${rep.criticGate.coveragePct}%` : '⚠ 降级'}</span>` : '';
+      badgeArea.innerHTML = `<span class="badge ${rep.mode === 'deep' ? 'badge-run' : 'badge-muted'}">${modeLabel}</span>${archTag}${scoreTag}`;
+    } else {
+      badgeArea.innerHTML = '<span class="micro" style="font-weight:600;letter-spacing:0.03em;">买方投研简报</span>';
+    }
+  }
 
   if (!rep) {
     if (t && !isRunningStatus(t.status) && !t.pendingApproval && t.checkpoints?.length) {
@@ -611,17 +926,17 @@ function renderArtifact() {
       return;
     }
     if (t) {
-      box.innerHTML = '<div class="empty-box">正在汇总最新行情、财报与公告，稍候自动呈现简报...</div>';
+      box.innerHTML = '<div class="empty-box">正在并行核验最新行情、近 1 年走势、多期财报、主力资金与估值模型，稍候自动呈现买方简报...</div>';
       return;
     }
     box.innerHTML = `
       <div class="empty-box">
-        <div style="font-size:17px;font-weight:600;color:var(--ink);margin-bottom:6px;font-family:var(--serif);">今天想研究哪家公司或哪个行业？</div>
-        <div class="micro" style="line-height:1.6;">输入任意 A 股名称、代码或投资问题，我会实时整合行情、估值、财报、公告与同业数据，整理出可核验的逻辑简报。</div>
+        <div style="font-size:17px;font-weight:600;color:var(--ink);margin-bottom:6px;font-family:var(--serif);">今天想看穿哪家公司的定价逻辑？</div>
+        <div class="micro" style="line-height:1.65;">说出或输入任意 A 股名称、代码或两只股票对比。我会实时拆解商业模式、倒推当前股价提前算了多少未来预期、扫雷财报水分，并结合近 1 年走势与主力资金给出可核验的买方简报。</div>
         <div class="welcome-chips">
-          <button class="chip" data-sample="分析寒武纪(688256.SH)的行业现状、财务兑现、同业估值对比与未来核心分歧点">寒武纪 · 同业估值对比</button>
-          <button class="chip" data-sample="分析新易盛(300502.SZ)及光模块同业的估值反差、行业热点与最新公告">新易盛 · 光模块景气度</button>
-          <button class="chip" data-sample="分析同花顺(300033.SZ)最新行情走势、财务盈利质量与三季报核心驱动">同花顺 · 盈利质量拆解</button>
+          <button class="chip" data-sample="分析昭衍新药(603127.SH)扣非主业与生物资产剪刀差、当前市值已计价预期与资金走势">昭衍新药 · 扣非与猴价重估</button>
+          <button class="chip" data-sample="对比贵州茅台和五粮液的估值、盈利质量、现金流与主力资金结构">茅台 vs 五粮液 · 双股对比</button>
+          <button class="chip" data-sample="分析寒武纪(688256.SH)远期盈利兑现、同业估值对比与主力资金结构">寒武纪 · 算力远期预期差</button>
         </div>
       </div>
     `;
@@ -636,10 +951,59 @@ function renderArtifact() {
     const lbl = kind === 'FACT' ? '事实' : kind === 'INFERENCE' ? '推断' : '不确定';
     return `<span class="kind-tag ${cls}">${lbl}</span>`;
   };
-  const citesHtml = ids => (ids || []).map(id => `<button class="cite" data-cite="${id}">[${id}]</button>`).join('');
+  const citesHtml = ids => (ids || []).map(id => {
+    const safe = escapeHtml(id);
+    return `<button class="cite" data-cite="${safe}">[${safe}]</button>`;
+  }).join('');
 
   const compHtml = rep.complianceNotice ? `<div class="alert alert-compliance"><strong>边界提示：</strong>${escapeHtml(rep.complianceNotice)}</div>` : '';
   const degHtml = rep.degraded ? `<div class="alert alert-danger"><strong>数据异常提示：</strong><ul style="margin:4px 0 0 18px;padding:0;">${rep.degradationReasons.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul></div>` : '';
+
+  // Q&A Follow-up History Timeline (never loses prior answers!)
+  const qaList = rep.qaHistory?.length
+    ? rep.qaHistory
+    : (rep.followupAnswer ? [{ question: '最新追问', answer: rep.followupAnswer, degraded: false }] : []);
+  const followupHtml = qaList.length
+    ? `<div class="qa-timeline">
+        ${qaList.slice(0, 3).map((qa, idx) => `
+          <div class="followup-box ${qa.degraded ? 'degraded' : ''}">
+            <div class="followup-title">${idx === 0 ? '最新追问直答' : '历史追问'} · ${escapeHtml((qa.question || '').slice(0, 42))}</div>
+            <div class="item-body-text" style="color:var(--ink);">${escapeHtml(qa.answer)}</div>
+          </div>
+        `).join('')}
+      </div>`
+    : '';
+
+  const regimeHtml = rep.primaryRegime?.type
+    ? `<div class="regime-inline">
+        <span class="regime-badge">${escapeHtml(rep.primaryRegime.type)}</span>
+        <span>${escapeHtml(rep.primaryRegime.reason || '')}</span>
+      </div>`
+    : '';
+
+  const priceInHtml = rep.priceInHeadline
+    ? `<div class="pricein-card">
+        <div class="pricein-head">
+          <span class="pricein-title">当前股价已经提前算了多少预期？</span>
+          ${rep.archetype?.valuationMethod ? `<span class="micro">${escapeHtml(rep.archetype.valuationMethod)}</span>` : ''}
+        </div>
+        <div class="item-body-text" style="color:var(--ink);">${escapeHtml(fmtNumText(rep.priceInHeadline))}</div>
+      </div>`
+    : '';
+
+  const kpiHtml = rep.kpis?.length
+    ? `<div class="kpi-grid">${rep.kpis.slice(0, 6).map(k => {
+        const valStr = fmtNumText(k.value);
+        const isDirectional = /[+−-]/.test(valStr) && /%|涨|跌|净流入|PCF|同比|偏离/i.test(`${k.label} ${valStr}`);
+        const cls = isDirectional ? dirClass(valStr) : '';
+        const safeEv = escapeHtml(k.evidenceId || '');
+        return `<div class="kpi-card" data-cite="${safeEv}">
+          <div class="kpi-label"><span>${escapeHtml(k.label)}</span>${safeEv ? `<span class="cite">${safeEv}</span>` : ''}</div>
+          <div class="kpi-val ${cls}">${escapeHtml(valStr)}</div>
+          <div class="kpi-sub">${escapeHtml(fmtNumText(k.sub || ''))}</div>
+        </div>`;
+      }).join('')}</div>`
+    : '';
 
   const drivers = rep.drivers?.length ? rep.drivers : (rep.bullPoints || []).map(p => ({ title: '核心支撑', kind: 'FACT', text: p.text, evidenceIds: p.evidenceIds }));
   const risks = rep.risks?.length ? rep.risks : (rep.bearPoints || []).map(p => ({ title: '风险制约', kind: 'UNCERTAINTY', text: p.text, evidenceIds: p.evidenceIds }));
@@ -668,9 +1032,127 @@ function renderArtifact() {
       </div>`
     : '';
 
-  // Pure editorial gaps (NO buttons embedded inside the report; actions live in predicted prompt bar above composer!)
+  const hiddenHtml = rep.hiddenFindings?.length
+    ? `<div class="section-label">容易被忽略的深度发现</div>
+       <div class="finding-list">
+         ${rep.hiddenFindings.slice(0, 3).map(f => `
+           <div class="finding-item">
+             <div class="item-meta-row">
+               <div class="item-meta-left">
+                 <strong>${escapeHtml(f.title || '隐藏信号')}</strong>
+                 ${kindTagHtml(f.kind || 'FACT')}
+               </div>
+               <div class="item-meta-right">${citesHtml(f.evidenceIds)}</div>
+             </div>
+             <div class="item-body-text">${escapeHtml(f.text || '')}</div>
+           </div>
+         `).join('')}
+       </div>`
+    : '';
+
+  // L1 Technical & Capital Flow Card (unified with K-line)
+  const tech = rep.technicals;
+  const cf = rep.capitalFlow;
+  const techStripHtml = tech
+    ? `<div class="tech-strip">
+        <span class="tech-pill">趋势分 ${tech.trend_score ?? '—'}/100</span>
+        <span class="tech-pill">${escapeHtml(tech.ma_alignment)}</span>
+        <span class="tech-pill ${dirClass(tech.pct_vs_ma20)}">MA20偏离 ${tech.pct_vs_ma20 >= 0 ? `+${tech.pct_vs_ma20}%` : `−${Math.abs(tech.pct_vs_ma20)}%`}</span>
+        <span class="tech-pill">量比 ${tech.vol_ratio_5_vs_20}</span>
+        <span class="tech-pill">RSI ${tech.rsi14}</span>
+        ${cf?.net5dYi != null ? `<span class="tech-pill ${dirClass(cf.net5dYi)}">5日主力 ${cf.net5dYi >= 0 ? `+${cf.net5dYi}` : `−${Math.abs(cf.net5dYi)}`}亿</span>` : ''}
+        ${cf?.latestTurnoverPct != null ? `<span class="tech-pill">换手 ${cf.latestTurnoverPct}%</span>` : ''}
+      </div>
+      ${tech.low_52w != null && tech.high_52w != null ? `
+        <div class="range-bar-wrap">
+          <div class="range-bar-top">近 1 年区间位置：${tech.range_pos_52w_pct}%（距52周高点 ${fmtNumText(tech.drawdown_from_52w_high_pct)}%）</div>
+          <div class="range-bar-track">
+            <div class="range-bar-fill" style="width:${Math.min(100, Math.max(0, tech.range_pos_52w_pct))}%"></div>
+            <div class="range-bar-dot" style="left:${Math.min(100, Math.max(0, tech.range_pos_52w_pct))}%"></div>
+          </div>
+          <div class="range-bar-ends"><span>近1年低 ¥${tech.low_52w}</span><span>近1年高 ¥${tech.high_52w}</span></div>
+        </div>
+      ` : ''}`
+    : '';
+
+  const technicalSectionHtml = (rep.technicalView || rep.chart)
+    ? `${rep.chart ? renderKlineChart(rep.chart) : ''}
+       ${rep.technicalView ? `<div class="analysis-card" style="margin-bottom:12px;">
+         <div class="item-meta-row" style="margin-bottom:2px;">
+           <div class="item-meta-left"><strong>走势结构与主力资金</strong> <span class="badge badge-muted">${escapeHtml(rep.technicalView.trendStatus || tech?.trend_grade || '观察')}</span></div>
+           <div class="item-meta-right">${citesHtml(rep.technicalView.evidenceIds)}</div>
+         </div>
+         <div class="analysis-row"><strong>资金流向：</strong>${escapeHtml(fmtNumText(rep.technicalView.capitalFlow || cf?.flowVerdict || ''))}</div>
+         <div class="analysis-row"><strong>延续强势：</strong>${escapeHtml(rep.technicalView.keepStrongCondition || '')}</div>
+         <div class="analysis-row"><strong>转弱警惕：</strong>${escapeHtml(rep.technicalView.turnWeakCondition || '')}</div>
+         ${techStripHtml}
+       </div>` : (techStripHtml ? `<div style="margin-bottom:12px;">${techStripHtml}</div>` : '')}`
+    : '';
+
+  // L2 Drawer A: Interactive Valuation Sandbox + Forward Scenario
+  const vm = rep.valuationModel;
+  const baseSc = vm?.scenarios?.[1];
+  const l2ValPreview = baseSc
+    ? `中性 ${baseSc.upsidePct >= 0 ? `+${baseSc.upsidePct}%` : `−${Math.abs(baseSc.upsidePct)}%`} · 远期PE ${baseSc.impliedPe3y ?? '—'}x`
+    : '展开测算';
+  const desktopOpen = window.innerWidth >= 1024 ? 'open' : '';
+  const l2ValuationDrawer = (vm?.available || rep.forwardScenario)
+    ? `<details class="l2-drawer" ${desktopOpen}>
+        <summary>
+          <span>估值沙盘与未来 1–3 年情景推演</span>
+          <span class="l2-summary-right"><span class="l2-preview">${escapeHtml(l2ValPreview)}</span></span>
+        </summary>
+        <div class="l2-body">
+          ${renderValuationSandboxHtml(rep, t.id)}
+          ${rep.forwardScenario ? `<div class="analysis-card" style="margin-top:12px;">
+            <div class="item-meta-row" style="margin-bottom:2px;">
+              <div class="item-meta-left"><strong>远期基本面核心因子</strong> ${kindTagHtml('INFERENCE')}</div>
+              <div class="item-meta-right">${citesHtml(rep.forwardScenario.evidenceIds)}</div>
+            </div>
+            <div class="analysis-row"><strong>核心因子：</strong>${escapeHtml(rep.forwardScenario.coreFactor || '')}</div>
+            <div class="analysis-row"><strong>情景推演：</strong>${escapeHtml(fmtNumText(rep.forwardScenario.quantEstimate || ''))}</div>
+            ${rep.forwardScenario.keyMilestones ? `<div class="analysis-row"><strong>硬验证指标：</strong>${escapeHtml(rep.forwardScenario.keyMilestones)}</div>` : ''}
+          </div>` : ''}
+        </div>
+      </details>`
+    : '';
+
+  // L2 Drawer B: Multi-Period Financials + Peer Comparison
+  const peerHtml = rep.peerTable?.rows?.length
+    ? `<div class="table-wrap">
+        <div class="table-head">
+          <strong style="font-size:12.5px;">${escapeHtml(rep.peerTable.title || '同业估值对比')}</strong>
+          <div class="btn-row">${citesHtml(rep.peerTable.evidenceIds)}<button id="copyPeerTableBtn" class="btn btn-xs">复制</button></div>
+        </div>
+        <div class="table-scroll">
+          <table class="fin-table">
+            <thead><tr>${(rep.peerTable.columns || []).map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>
+            <tbody>${rep.peerTable.rows.map(row => `<tr>${row.map((cell, ci) => `<td class="${ci === 2 ? dirClass(cell) : ''}">${escapeHtml(fmtNumText(cell))}</td>`).join('')}</tr>`).join('')}</tbody>
+          </table>
+        </div>
+        <div class="table-foot">统计口径：${escapeHtml(rep.peerTable.caliber || '同口径实时快照')}</div>
+      </div>`
+    : '';
+  const finTrendHtml = renderFinancialTrendHtml(rep.financialTrend);
+  const finPreviewParts = [];
+  if (rep.financialTrend?.rows?.length) finPreviewParts.push(`${rep.financialTrend.rows.length}期财报`);
+  if (rep.peerTable?.rows?.length) finPreviewParts.push(`${rep.peerTable.rows.length}家同业对比`);
+  const l2FinPeerDrawer = (finTrendHtml || peerHtml)
+    ? `<details class="l2-drawer" ${rep.peerTable?.rows?.length && /对比|vs|PK/i.test(t.goal || '') ? 'open' : ''}>
+        <summary>
+          <span>多期财报体检与同业对比</span>
+          <span class="l2-summary-right"><span class="l2-preview">${escapeHtml(finPreviewParts.join(' · '))}</span></span>
+        </summary>
+        <div class="l2-body">
+          ${peerHtml}
+          ${finTrendHtml}
+        </div>
+      </details>`
+    : '';
+
+  // L2 Drawer C: Core Gaps + Logic Chain + Event Timeline
   const alphaHtml = rep.alphaVerifications?.length
-    ? `<div class="section-label">核心分歧点</div>
+    ? `<div class="section-label" style="margin-top:0;">核心分歧点</div>
        <div class="gap-list">
          ${rep.alphaVerifications.slice(0, 3).map(a => `
            <div class="gap-item">
@@ -680,19 +1162,6 @@ function renderArtifact() {
          `).join('')}
        </div>`
     : '';
-
-  const kpiHtml = rep.kpis?.length
-    ? `<div class="kpi-grid">${rep.kpis.slice(0, 6).map(k => {
-        const valStr = fmtNumText(k.value);
-        const cls = /^\+/.test(valStr) ? 'is-up' : /^−/.test(valStr) && /%|PCF/i.test(k.label + valStr) ? 'is-down' : '';
-        return `<div class="kpi-card" data-cite="${k.evidenceId || ''}">
-          <div class="kpi-label"><span>${escapeHtml(k.label)}</span>${k.evidenceId ? `<span class="cite">${k.evidenceId}</span>` : ''}</div>
-          <div class="kpi-val ${cls}">${escapeHtml(valStr)}</div>
-          <div class="kpi-sub">${escapeHtml(fmtNumText(k.sub || ''))}</div>
-        </div>`;
-      }).join('')}</div>`
-    : '';
-
   const logicHtml = rep.logicChain?.length
     ? `<div class="section-label">核心逻辑推演（现在 → 未来）</div>
        <div class="logic-chain">
@@ -708,116 +1177,143 @@ function renderArtifact() {
          </div>`).join('')}
        </div>`
     : '';
-
-  const peerHtml = rep.peerTable?.rows?.length
-    ? `<div class="table-wrap">
-        <div class="table-head">
-          <strong style="font-size:12.5px;">${escapeHtml(rep.peerTable.title || '同业估值对比')}</strong>
-          <div class="btn-row">${citesHtml(rep.peerTable.evidenceIds)}<button id="copyPeerTableBtn" class="btn btn-xs">复制</button></div>
-        </div>
-        <div class="table-scroll">
-          <table class="fin-table">
-            <thead><tr>${(rep.peerTable.columns || []).map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>
-            <tbody>${rep.peerTable.rows.map(row => `<tr>${row.map(cell => `<td>${escapeHtml(fmtNumText(cell))}</td>`).join('')}</tr>`).join('')}</tbody>
-          </table>
-        </div>
-        <div class="table-foot">统计口径：${escapeHtml(rep.peerTable.caliber || '同口径实时快照')}</div>
-      </div>`
-    : '';
-
   const timelineHtml = rep.eventTimeline?.length
-    ? `<div class="section-label">近期关键事件</div>
+    ? `<div class="section-label">近期关键事件与公告</div>
        <div class="timeline">
-         ${rep.eventTimeline.slice(0, 5).map(ev => `<div class="tl-item">
-           <div class="item-meta-row" style="margin-bottom:2px;">
-             <span class="tl-meta">${escapeHtml(ev.date || '')} · ${escapeHtml(ev.source || '公告')}</span>
-             <span class="item-meta-right">${ev.evidenceId ? `<button class="cite" data-cite="${ev.evidenceId}">[${ev.evidenceId}]</button>` : ''}</span>
-           </div>
-           <div class="tl-title">${escapeHtml(ev.title || '')}</div>
-           ${ev.impact ? `<div class="micro" style="color:var(--ink-2);">${escapeHtml(ev.impact)}</div>` : ''}
-         </div>`).join('')}
+         ${rep.eventTimeline.slice(0, 5).map(ev => {
+           const safeEv = escapeHtml(ev.evidenceId || '');
+           return `<div class="tl-item">
+             <div class="item-meta-row" style="margin-bottom:2px;">
+               <span class="tl-meta">${escapeHtml(ev.date || '')} · ${escapeHtml(ev.source || '公告')}</span>
+               <span class="item-meta-right">${safeEv ? `<button class="cite" data-cite="${safeEv}">[${safeEv}]</button>` : ''}</span>
+             </div>
+             <div class="tl-title">${escapeHtml(ev.title || '')}</div>
+             ${ev.impact ? `<div class="micro" style="color:var(--ink-2);">${escapeHtml(ev.impact)}</div>` : ''}
+           </div>`;
+         }).join('')}
        </div>`
     : '';
+  const l2DeepPreview = `${rep.alphaVerifications?.length || 0}项分歧 · ${rep.eventTimeline?.length || 0}条近期事件`;
+  const l2DeepDrawer = (alphaHtml || logicHtml || timelineHtml)
+    ? `<details class="l2-drawer">
+        <summary>
+          <span>核心分歧点、逻辑链与公告时间线</span>
+          <span class="l2-summary-right"><span class="l2-preview">${escapeHtml(l2DeepPreview)}</span></span>
+        </summary>
+        <div class="l2-body">
+          ${alphaHtml}
+          ${logicHtml}
+          ${timelineHtml}
+        </div>
+      </details>`
+    : '';
 
-  const followupHtml = rep.followupAnswer
-    ? `<div class="followup-box">
-        <div class="followup-title">针对最新追问的直接结论（简报已同步更新）</div>
-        <div class="item-body-text" style="color:var(--ink);">${escapeHtml(rep.followupAnswer)}</div>
+  const criticHtml = rep.criticGate
+    ? `<div class="critic-bar ${rep.criticGate.fullyClean ? '' : 'warn'}">
+        <span>${rep.criticGate.fullyClean ? '✓' : '⚠'} ${escapeHtml(rep.criticGate.summary)}</span>
+        <span class="micro" style="color:inherit;">核验完整度 ${rep.criticGate.coveragePct}%</span>
       </div>`
     : '';
 
-  const regimeHtml = rep.primaryRegime?.type
-    ? `<div class="regime-bar">
-        <span class="regime-badge">当前主导：${escapeHtml(rep.primaryRegime.type)}</span>
-        <div class="item-body-text" style="color:var(--ink);">${escapeHtml(rep.primaryRegime.reason || '')}</div>
+  const genTimeLabel = rep.generatedAt
+    ? new Date(rep.generatedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+    : '';
+  const stampHtml = genTimeLabel
+    ? `<div class="micro" style="display:flex;align-items:center;justify-content:space-between;margin:-2px 0 10px;">
+        <span>数据核验于 ${escapeHtml(genTimeLabel)}</span>
+        <button id="refreshReportBtn" class="text-link-btn" style="padding:2px 4px;">↻ 刷新最新数据</button>
       </div>`
     : '';
-
-  const tech = rep.technicals;
-  const techStripHtml = tech
-    ? `<div class="tech-strip">
-        <span class="tech-pill">${escapeHtml(tech.ma_alignment)}</span>
-        <span class="tech-pill">MA20 偏离 ${fmtNumText(tech.pct_vs_ma20 >= 0 ? `+${tech.pct_vs_ma20}%` : `${tech.pct_vs_ma20}%`)}</span>
-        <span class="tech-pill">量比 ${tech.vol_ratio_5_vs_20}</span>
-        <span class="tech-pill">RSI14 ${tech.rsi14}</span>
-        <span class="tech-pill">20日区间 ${tech.support_20d_low}–${tech.resistance_20d_high}</span>
-      </div>`
-    : '';
-
-  const dualAnalysisHtml = (rep.forwardScenario || rep.technicalView)
-    ? `<div class="dual-cards">
-        ${rep.forwardScenario ? `<div class="analysis-card">
-          <div class="item-meta-row" style="margin-bottom:2px;">
-            <div class="item-meta-left"><strong>远期基本面 · 情景测算</strong> ${kindTagHtml('INFERENCE')}</div>
-            <div class="item-meta-right">${citesHtml(rep.forwardScenario.evidenceIds)}</div>
-          </div>
-          <div class="analysis-row"><strong>核心因子：</strong>${escapeHtml(rep.forwardScenario.coreFactor || '')}</div>
-          <div class="analysis-row"><strong>定量情景：</strong>${escapeHtml(rep.forwardScenario.quantEstimate || '')}</div>
-          ${rep.forwardScenario.keyMilestones ? `<div class="analysis-row"><strong>验证节点：</strong>${escapeHtml(rep.forwardScenario.keyMilestones)}</div>` : ''}
-        </div>` : ''}
-        ${rep.technicalView ? `<div class="analysis-card">
-          <div class="item-meta-row" style="margin-bottom:2px;">
-            <div class="item-meta-left"><strong>技术面与资金结构</strong> <span class="badge badge-muted">${escapeHtml(rep.technicalView.trendStatus || '观察')}</span></div>
-            <div class="item-meta-right">${citesHtml(rep.technicalView.evidenceIds)}</div>
-          </div>
-          <div class="analysis-row"><strong>资金流向：</strong>${escapeHtml(rep.technicalView.capitalFlow || '')}</div>
-          <div class="analysis-row"><strong>延续强势：</strong>${escapeHtml(rep.technicalView.keepStrongCondition || '')}</div>
-          <div class="analysis-row"><strong>转弱警惕：</strong>${escapeHtml(rep.technicalView.turnWeakCondition || '')}</div>
-          ${techStripHtml}
-        </div>` : ''}
-      </div>`
-    : (techStripHtml ? `<div style="margin:8px 0 12px;">${techStripHtml}</div>` : '');
-
-  // Adaptive block order: if peer comparison is primary, elevate peerTable right after drivers/risks & KPIs
-  const hasPeers = Boolean(rep.peerTable?.rows?.length);
-  const mainVisualBlocks = hasPeers
-    ? `${kpiHtml}${peerHtml}${rep.chart ? renderKlineChart(rep.chart) : ''}`
-    : `${kpiHtml}${rep.chart ? renderKlineChart(rep.chart) : ''}${peerHtml}`;
 
   box.innerHTML = `
     ${followupHtml}
     ${compHtml}
     ${degHtml}
     <h3 class="report-headline">${escapeHtml(rep.headline)}</h3>
+    ${stampHtml}
     ${regimeHtml}
+    ${priceInHtml}
     ${rep.summary ? `<p class="report-summary">${escapeHtml(rep.summary)}</p>` : ''}
+    ${kpiHtml}
     ${blufHtml}
-    ${dualAnalysisHtml}
-    ${alphaHtml}
-    ${mainVisualBlocks}
-    ${logicHtml}
-    ${timelineHtml}
-    <div class="memo-footer-note">风险提示：划选上方任意文字可自动引用追问；远期情景测算与技术观察位仅为客观分析，不构成确定性涨跌预测、收益承诺或买卖建议。</div>
+    ${hiddenHtml}
+    ${technicalSectionHtml}
+    ${l2ValuationDrawer}
+    ${l2FinPeerDrawer}
+    ${l2DeepDrawer}
+    ${criticHtml}
+    <div class="memo-footer-note">风险提示：划选上方文字可自动引用追问；远期情景测算与技术观察位均为公开数据客观分析，不构成确定性涨跌预测、收益承诺或买卖建议。</div>
   `;
 
   box.querySelectorAll('[data-cite]').forEach(n => { n.onclick = () => focusEvidence(n.dataset.cite); });
+  box.querySelectorAll('[data-tf]').forEach(btn => {
+    btn.onclick = () => {
+      state.chartRange = btn.dataset.tf;
+      renderArtifact();
+    };
+  });
+  const refreshBtn = $('refreshReportBtn');
+  if (refreshBtn && t?.goal) {
+    refreshBtn.onclick = () => {
+      showToast('正在刷新最新实时行情与财报数据...');
+      startResearch(t.goal);
+    };
+  }
+
+  // Bind interactive valuation sandbox sliders & reset button
+  const sbGrowth = $('sbGrowth');
+  const sbMargin = $('sbMargin');
+  const sbPe = $('sbPe');
+  if (sbGrowth && sbMargin && sbPe && rep.valuationModel?.inputs) {
+    const updateSandbox = () => {
+      const g = Number(sbGrowth.value);
+      const m = Number(sbMargin.value);
+      const pe = Number(sbPe.value);
+      state.sandboxOverrides[t.id] = { growth3YPct: g, targetNetMarginPct: m, targetPe: pe };
+      $('sbGrowthVal').textContent = `${g}%`;
+      $('sbMarginVal').textContent = `${m}%`;
+      $('sbPeVal').textContent = `${pe}x`;
+      const live = calcLocalValuation(rep.valuationModel.inputs, g, m, pe);
+      $('sbScenarios').innerHTML = renderScenarioCardsHtml(live.scenarios);
+      $('sbPriceInLine').innerHTML = `<strong>反推当前市值预期：</strong>${escapeHtml(live.priceInLine)}`;
+    };
+    sbGrowth.oninput = updateSandbox;
+    sbMargin.oninput = updateSandbox;
+    sbPe.oninput = updateSandbox;
+
+    const resetBtn = $('resetSandboxBtn');
+    if (resetBtn) {
+      resetBtn.onclick = () => {
+        delete state.sandboxOverrides[t.id];
+        sbGrowth.value = rep.valuationModel.inputs.growth3YPct;
+        sbMargin.value = rep.valuationModel.inputs.targetNetMarginPct;
+        sbPe.value = rep.valuationModel.inputs.targetPe;
+        updateSandbox();
+        showToast('已恢复基准假设');
+      };
+    }
+
+    const askBtn = $('askSandboxBtn');
+    if (askBtn) {
+      askBtn.onclick = () => {
+        sendFollowUp(`如果我假设 ${rep.targetName} 未来 3 年营收年化增速为 ${sbGrowth.value}%、稳态净利率 ${sbMargin.value}%、市场给予 ${sbPe.value}x 估值，这个假设对照公司最新财报与行业现实是否过于乐观或保守？有哪些硬证伪指标？`);
+      };
+    }
+  }
 
   const copyBtn = $('copyPeerTableBtn');
   if (copyBtn && rep.peerTable) {
     copyBtn.onclick = async () => {
       const cols = rep.peerTable.columns || [];
       const md = [`| ${cols.join(' | ')} |`, `| ${cols.map(() => '---').join(' | ')} |`, ...(rep.peerTable.rows || []).map(r => `| ${r.join(' | ')} |`)].join('\n');
-      try { await navigator.clipboard.writeText(md); copyBtn.textContent = '已复制'; setTimeout(() => { copyBtn.textContent = '复制'; }, 1500); } catch { alert(md); }
+      try {
+        await navigator.clipboard.writeText(md);
+        copyBtn.textContent = '已复制';
+        showToast('同业对比表已复制为 Markdown');
+        setTimeout(() => { copyBtn.textContent = '复制'; }, 1500);
+      } catch {
+        showToast('当前环境不允许自动写入剪贴板', 'err');
+      }
     };
   }
 }
@@ -828,7 +1324,7 @@ function renderInspectorHeader() {
   const badge = $('statusBadge');
   badge.textContent = st;
   badge.className = 'badge ' + (st === 'COMPLETED' ? 'badge-ok' : st === 'DEGRADED' || st === 'STOPPED' ? 'badge-err' : st === 'AWAITING_APPROVAL' ? 'badge-warn' : 'badge-run');
-  $('mSteps').textContent = `${t?.telemetry?.steps || 0}/${t?.stopRules?.maxSteps || 10}`;
+  $('mSteps').textContent = `${t?.telemetry?.steps || 0}/${t?.stopRules?.maxSteps || 14}`;
   $('mTokens').textContent = String(t?.telemetry?.totalTokens || 0);
   $('mCost').textContent = `¥${(t?.telemetry?.estCostCny || 0).toFixed(3)}`;
   $('mLatency').textContent = `${t?.telemetry?.latencyMs || 0}ms`;
@@ -838,15 +1334,15 @@ function renderEvidence() {
   const list = state.activeThread?.evidence || [];
   const toolsHtml = `<details style="margin-top:10px;"><summary style="cursor:pointer;font-size:11px;color:var(--ink-2);font-weight:600;">已注册工具与四级权限表（${state.tools.length}）</summary>
     ${state.tools.map(t => `<div class="ev-card ${t.blocked ? 'bad' : ''}" style="margin-top:6px;">
-      <div style="display:flex;justify-content:space-between;gap:4px;"><code>${t.name}</code><span class="badge ${t.blocked ? 'badge-err' : t.requiresApproval ? 'badge-warn' : 'badge-ok'}">${escapeHtml(t.permissionLabel)}</span></div>
+      <div style="display:flex;justify-content:space-between;gap:4px;"><code>${escapeHtml(t.name)}</code><span class="badge ${t.blocked ? 'badge-err' : t.requiresApproval ? 'badge-warn' : 'badge-ok'}">${escapeHtml(t.permissionLabel)}</span></div>
       <div class="micro" style="margin-top:2px;">${escapeHtml(t.provider)} · ${escapeHtml(t.description)}</div>
     </div>`).join('')}
   </details>`;
 
   if (!list.length) { $('tab-evidence').innerHTML = '<div class="micro">暂无证据记录</div>' + toolsHtml; return; }
   $('tab-evidence').innerHTML = list.map(e => `
-    <div class="ev-card ${e.quality !== 'OK' ? 'bad' : ''} ${e.id === state.highlightedEvId ? 'highlight' : ''}" data-ev-id="${e.id}">
-      <div style="display:flex;justify-content:space-between;align-items:center;"><strong>[${e.id}] ${escapeHtml(e.tool)}</strong><span class="badge ${e.quality === 'OK' ? 'badge-ok' : 'badge-err'}">${escapeHtml(e.quality)}</span></div>
+    <div class="ev-card ${e.quality !== 'OK' ? 'bad' : ''} ${e.id === state.highlightedEvId ? 'highlight' : ''}" data-ev-id="${escapeHtml(e.id)}">
+      <div style="display:flex;justify-content:space-between;align-items:center;"><strong>[${escapeHtml(e.id)}] ${escapeHtml(e.tool)}</strong><span class="badge ${e.quality === 'OK' ? 'badge-ok' : 'badge-err'}">${escapeHtml(e.quality)}</span></div>
       <div class="micro" style="margin:4px 0;line-height:1.45;">来源：${escapeHtml(e.source)}<br/>时点：<code>${escapeHtml(e.asOf)}</code> · 单位：${escapeHtml(e.unit)}<br/>口径：${escapeHtml(e.caliber)}</div>
       ${e.warnings?.length ? `<div style="color:var(--err-text);margin-bottom:4px;">⚠ ${escapeHtml(e.warnings.join('；'))}</div>` : ''}
       <details><summary style="cursor:pointer;color:var(--accent);">查看原始字段 (Raw JSON)</summary><pre class="raw-pre">${escapeHtml(JSON.stringify(e.raw, null, 2))}</pre></details>
@@ -857,27 +1353,32 @@ function renderEvidence() {
 function renderContext() {
   const t = state.activeThread;
   if (!t) { $('tab-context').innerHTML = '<div class="micro">运行后展示上下文治理统计</div>'; return; }
-  const m = t.contextMetrics || { usedTokens: 0, maxTokens: 10000, usageRatio: 0 };
+  const m = t.contextMetrics || { usedTokens: 0, maxTokens: 12000, usageRatio: 0 };
   const pct = Math.min(100, Math.round((m.usageRatio || 0) * 100));
   const cs = t.contextStats || {};
   $('tab-context').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;">
-      <strong style="font-size:12px;">窗口占用 ${m.usedTokens}/${m.maxTokens} (${pct}%)</strong>
+      <strong style="font-size:12px;">窗口占用 ${Number(m.usedTokens) || 0}/${Number(m.maxTokens) || 12000} (${pct}%)</strong>
       <button id="compactBtn" class="btn btn-xs">手动压缩</button>
     </div>
     <div class="meter"><div class="meter-bar" style="width:${pct}%"></div></div>
     <div class="micro" style="margin-bottom:8px;">
-      L1 清理 ${cs.l1ClearedCount || 0} 次 · L2 折叠 ${cs.compactionCount || 0} 次 · Sub-Agent 隔离 ${cs.subagentCalls || 0} 次（省 ${cs.isolatedTokensSaved || 0}t）· 累计释放 ${cs.totalSavedTokens || 0} tokens
+      L1 清理 ${Number(cs.l1ClearedCount) || 0} 次 · L2 折叠 ${Number(cs.compactionCount) || 0} 次 · Sub-Agent 隔离 ${Number(cs.subagentCalls) || 0} 次（省 ${Number(cs.isolatedTokensSaved) || 0}t）· 累计释放 ${Number(cs.totalSavedTokens) || 0} tokens
     </div>
     ${(t.messagesPreview || []).map(msg => `<div class="ev-card">
-      <div style="display:flex;justify-content:space-between;"><strong>#${msg.index} ${msg.role} ${msg.toolName ? `(${msg.toolName})` : ''}</strong><span class="badge ${msg.cleared ? 'badge-ok' : msg.compactedSummary ? 'badge-warn' : 'badge-muted'}">${msg.cleared ? 'L1 CLEARED' : msg.compactedSummary ? 'L2 SUMMARY' : 'ACTIVE'}</span></div>
+      <div style="display:flex;justify-content:space-between;"><strong>#${Number(msg.index)} ${escapeHtml(msg.role)} ${msg.toolName ? `(${escapeHtml(msg.toolName)})` : ''}</strong><span class="badge ${msg.cleared ? 'badge-ok' : msg.compactedSummary ? 'badge-warn' : 'badge-muted'}">${msg.cleared ? 'L1 CLEARED' : msg.compactedSummary ? 'L2 SUMMARY' : 'ACTIVE'}</span></div>
       <div class="micro" style="margin-top:3px;word-break:break-all;">${escapeHtml(msg.preview)}</div>
     </div>`).join('')}
   `;
   $('compactBtn').onclick = async () => {
-    const res = await api(`/api/threads/${encodeURIComponent(t.id)}/compact`, { method: 'POST' });
-    state.activeThread = res.thread;
-    renderAll();
+    try {
+      const res = await api(`/api/threads/${encodeURIComponent(t.id)}/compact`, { method: 'POST', body: {} });
+      state.activeThread = res.thread;
+      renderAll();
+      showToast('已完成上下文压缩');
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
   };
 }
 
@@ -885,11 +1386,11 @@ function renderCheckpoints() {
   const list = state.activeThread?.checkpoints || [];
   if (!list.length) { $('tab-checkpoints').innerHTML = '<div class="micro">运行后自动保存检查点</div>'; return; }
   $('tab-checkpoints').innerHTML = list.slice().reverse().map(c => `<div class="ev-card">
-    <div><strong><code>${c.id}</code> ${escapeHtml(c.label)}</strong></div>
-    <div class="micro">${c.ts.slice(11, 19)} · ${c.evidence?.length || 0} 证据 · ${c.status}</div>
+    <div><strong><code>${escapeHtml(c.id)}</code> ${escapeHtml(c.label)}</strong></div>
+    <div class="micro">${escapeHtml((c.ts || '').slice(11, 19))} · ${Number(c.evidenceCount ?? c.evidence?.length ?? 0)} 证据 · ${escapeHtml(c.status)}</div>
     <div class="btn-row" style="margin-top:6px;">
-      <button class="btn btn-xs" data-ckpt-view="${c.id}">回滚查看</button>
-      <button class="btn btn-xs btn-primary" data-ckpt-resume="${c.id}">回滚并续跑</button>
+      <button class="btn btn-xs" data-ckpt-view="${escapeHtml(c.id)}">回滚查看</button>
+      <button class="btn btn-xs btn-primary" data-ckpt-resume="${escapeHtml(c.id)}">回滚并续跑</button>
     </div>
   </div>`).join('');
   $('tab-checkpoints').querySelectorAll('[data-ckpt-view]').forEach(b => { b.onclick = () => restoreCheckpointAction(b.dataset.ckptView, false); });
@@ -900,7 +1401,7 @@ function renderTrace() {
   const list = state.activeThread?.trace || [];
   if (!list.length) { $('tab-trace').innerHTML = '<div class="micro">暂无追踪日志</div>'; return; }
   $('tab-trace').innerHTML = list.slice().reverse().map(tr => `<div style="padding:6px 0;border-bottom:1px solid var(--line);font-size:11px;">
-    <strong style="font-family:var(--mono);">[${tr.type}]</strong> <span class="micro">${tr.ts.slice(11, 19)}</span>
+    <strong style="font-family:var(--mono);">[${escapeHtml(tr.type)}]</strong> <span class="micro">${escapeHtml((tr.ts || '').slice(11, 19))}</span>
     <div style="color:var(--ink-2);margin-top:2px;">${escapeHtml(tr.message)}</div>
   </div>`).join('');
 }
@@ -911,14 +1412,15 @@ async function startResearch(goalText) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
     const res = await api('/api/threads', {
       method: 'POST',
+      withByok: true,
       body: {
         goal: goalText,
+        mode: state.researchMode,
         faultMode: $('faultModeSelect').value,
-        apiKeyOverride: getByokKey(),
         stopRules: {
-          maxSteps: Number($('ruleMaxSteps').value) || 10,
-          maxTokens: Number($('ruleMaxTokens').value) || 36000,
-          maxCostCny: Number($('ruleMaxCost').value) || 1.20
+          maxSteps: Number($('ruleMaxSteps').value) || 14,
+          maxTokens: Number($('ruleMaxTokens').value) || 48000,
+          maxCostCny: Number($('ruleMaxCost').value) || 1.50
         }
       }
     });
@@ -928,7 +1430,7 @@ async function startResearch(goalText) {
     renderAll();
     if (isRunningStatus(res.thread.status)) startPolling(res.thread.id);
   } catch (e) {
-    alert(`启动失败：${e.message}`);
+    showToast(`启动失败：${e.message}`, 'err');
   }
 }
 
@@ -939,7 +1441,8 @@ async function sendFollowUp(question) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
     const res = await api(`/api/threads/${encodeURIComponent(state.activeThread.id)}/followup`, {
       method: 'POST',
-      body: { question, faultMode: $('faultModeSelect').value, apiKeyOverride: getByokKey() }
+      withByok: true,
+      body: { question, faultMode: $('faultModeSelect').value }
     });
     $('goalInput').value = '';
     state.activeThread = res.thread;
@@ -947,7 +1450,7 @@ async function sendFollowUp(question) {
     renderAll();
     if (isRunningStatus(res.thread.status)) startPolling(res.thread.id);
   } catch (e) {
-    alert(`追问失败：${e.message}`);
+    showToast(`追问失败：${e.message}`, 'err');
   }
 }
 
@@ -956,14 +1459,15 @@ async function sendApproval(decision) {
   try {
     const res = await api(`/api/threads/${encodeURIComponent(state.activeThread.id)}/approve`, {
       method: 'POST',
-      body: { decision, apiKeyOverride: getByokKey() }
+      withByok: true,
+      body: { decision }
     });
     state.activeThread = res.thread;
     state.threads = res.threads;
     renderAll();
     if (isRunningStatus(res.thread.status)) startPolling(res.thread.id);
   } catch (e) {
-    alert(`确认失败：${e.message}`);
+    showToast(`确认失败：${e.message}`, 'err');
   }
 }
 
@@ -972,7 +1476,8 @@ async function restoreCheckpointAction(ckptId, resume) {
   try {
     const res = await api(`/api/threads/${encodeURIComponent(state.activeThread.id)}/restore`, {
       method: 'POST',
-      body: { ckptId, resume, faultMode: $('faultModeSelect').value, apiKeyOverride: getByokKey() }
+      withByok: true,
+      body: { ckptId, resume, faultMode: $('faultModeSelect').value }
     });
     state.activeThread = res.thread;
     state.threads = res.threads;
@@ -980,15 +1485,85 @@ async function restoreCheckpointAction(ckptId, resume) {
     if (window.innerWidth < 1024 && resume) setMobileTab('research');
     if (isRunningStatus(res.thread.status)) startPolling(res.thread.id);
   } catch (e) {
-    alert(`恢复失败：${e.message}`);
+    showToast(`恢复失败：${e.message}`, 'err');
+  }
+}
+
+// Native Browser Voice Input (clean state machine, zero timer race, errors routed to Toast)
+let speechRec = null;
+let voiceBaseText = '';
+
+function setRecordingUi(recording, text = '') {
+  state.isRecording = recording;
+  $('voiceBtn')?.classList.toggle('recording', recording);
+  const bar = $('voiceStatusBar');
+  if (bar) {
+    bar.classList.toggle('hidden', !recording);
+    if (recording) $('voiceStatusText').textContent = text || '正在聆听，请直接说出股票或问题...';
+  }
+}
+
+function stopVoiceInput() {
+  if (speechRec) {
+    try { speechRec.stop(); } catch {}
+  }
+  setRecordingUi(false);
+}
+
+function toggleVoiceInput() {
+  if (state.isRecording) {
+    stopVoiceInput();
+    return;
+  }
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognition) {
+    showToast('当前浏览器不支持网页直录，请使用手机键盘自带语音转文字');
+    return;
+  }
+  try {
+    speechRec = new SpeechRecognition();
+    speechRec.lang = 'zh-CN';
+    speechRec.continuous = false;
+    speechRec.interimResults = true;
+    voiceBaseText = $('goalInput').value.trim();
+
+    speechRec.onstart = () => setRecordingUi(true, '正在聆听，请直接说出股票或问题...');
+    speechRec.onresult = event => {
+      let interim = '';
+      let finalChunk = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const transcript = event.results[i][0]?.transcript || '';
+        if (event.results[i].isFinal) finalChunk += transcript;
+        else interim += transcript;
+      }
+      if (finalChunk) voiceBaseText = `${voiceBaseText}${voiceBaseText ? ' ' : ''}${finalChunk}`.trim();
+      $('goalInput').value = `${voiceBaseText}${interim ? (voiceBaseText ? ' ' : '') + interim : ''}`.trim();
+      if (interim) $('voiceStatusText').textContent = `识别中：「${interim}」`;
+    };
+    speechRec.onerror = ev => {
+      setRecordingUi(false);
+      const reason = ev.error === 'not-allowed'
+        ? '未授予麦克风权限，请在浏览器地址栏允许后再试'
+        : ev.error === 'no-speech'
+          ? '未检测到人声，请重试'
+          : '语音识别中断，请重试或直接文字输入';
+      showToast(reason, 'err');
+    };
+    speechRec.onend = () => {
+      if (state.isRecording) setRecordingUi(false);
+    };
+    speechRec.start();
+  } catch {
+    setRecordingUi(false);
+    showToast('无法启动麦克风，请检查浏览器权限', 'err');
   }
 }
 
 // Event bindings
 $('navResearch').onclick = () => setMobileTab('research');
 $('navWatch').onclick = () => setMobileTab('watch');
-$('navHarness').onclick = () => setMobileTab('harness');
 $('backToMemoBtn').onclick = () => setMobileTab('research');
+$('mobileOpenInspectorLink')?.addEventListener('click', () => openInspectorTab('evidence'));
 
 $('openHistoryBtn').onclick = () => $('historyDrawer').classList.remove('hidden');
 $('closeHistoryBtn').onclick = () => $('historyDrawer').classList.add('hidden');
@@ -996,6 +1571,15 @@ $('historyDrawer').onclick = e => { if (e.target === $('historyDrawer')) $('hist
 
 $('segWatchBtn').onclick = () => setWatchSubTab('watch');
 $('segReviewBtn').onclick = () => setWatchSubTab('review');
+
+$('speedModeBtn').onclick = () => {
+  state.researchMode = state.researchMode === 'fast' ? 'deep' : 'fast';
+  renderHeader();
+  showToast(state.researchMode === 'deep' ? '已切换：深度研报（含机构调研与同业对比）' : '已切换：快速研判（约 25 秒出结论）');
+};
+
+$('voiceBtn').onclick = toggleVoiceInput;
+$('stopVoiceBtn').onclick = stopVoiceInput;
 
 $('watchSearchInput').oninput = e => {
   state.searchQuery = e.target.value.trim();
@@ -1016,30 +1600,30 @@ $('toggleInspectorBtn').onclick = () => {
 
 document.querySelectorAll('.tab').forEach(b => { b.onclick = () => openInspectorTab(b.dataset.tab); });
 
-// Fix iOS auto-zoom: DO NOT auto-focus input on mobile!
 $('newThreadTopBtn').onclick = () => {
   stopPolling();
+  stopVoiceInput();
   state.activeThread = null;
   $('goalInput').value = '';
   renderAll();
-  if (window.innerWidth < 1024) {
-    setMobileTab('research');
-  } else {
-    $('goalInput').focus();
-  }
+  if (window.innerWidth < 1024) setMobileTab('research');
+  else $('goalInput').focus();
 };
 
 $('runBtn').onclick = () => {
+  stopVoiceInput();
   const txt = $('goalInput').value.trim();
   if (!txt) return;
   const fullPrompt = state.quotedText
     ? `关于引用片段「${state.quotedText}」，请进一步分析：${txt}`
     : txt;
+  const switchNew = looksLikeNewStockSwitch(txt, state.activeThread?.report);
   state.quotedText = '';
   renderComposerAssist();
-  if (state.activeThread?.report) {
+  if (state.activeThread?.report && !switchNew) {
     sendFollowUp(fullPrompt);
   } else {
+    if (switchNew) showToast('识别到新标的，已自动开启新研究');
     startResearch(fullPrompt);
   }
 };
@@ -1050,7 +1634,6 @@ $('clearQuoteBtn').onclick = () => {
   renderHeader();
 };
 
-// Selection-to-Quote listener (works on mobile long-press selection & desktop drag selection)
 let selTimer = null;
 document.addEventListener('selectionchange', () => {
   clearTimeout(selTimer);
@@ -1069,95 +1652,142 @@ document.addEventListener('selectionchange', () => {
 
 $('stopBtn').onclick = async () => {
   if (!state.activeThread) return;
-  const res = await api(`/api/threads/${encodeURIComponent(state.activeThread.id)}/stop`, { method: 'POST' });
-  stopPolling();
-  state.activeThread = res.thread;
-  state.threads = res.threads;
-  renderAll();
+  try {
+    const res = await api(`/api/threads/${encodeURIComponent(state.activeThread.id)}/stop`, { method: 'POST', body: {} });
+    stopPolling();
+    state.activeThread = res.thread;
+    state.threads = res.threads;
+    renderAll();
+    showToast('已停止研究并保存检查点');
+  } catch (err) {
+    showToast(err.message, 'err');
+  }
 };
 
 $('editMemoryBtn').onclick = () => {
   $('memWatchlistInput').value = (state.memory?.watchlist || []).join(', ');
   $('memCaliberInput').value = state.memory?.preferredCaliber || '';
-  $('memoryEditor').classList.remove('hidden');
+  $('memoryEditor').classList.toggle('hidden');
 };
 $('cancelMemoryBtn').onclick = () => $('memoryEditor').classList.add('hidden');
 $('saveMemoryBtn').onclick = async () => {
-  const watchlist = $('memWatchlistInput').value.split(/[,，\s]+/).filter(Boolean);
-  const preferredCaliber = $('memCaliberInput').value.trim();
-  const res = await api('/api/memory', { method: 'PATCH', body: { watchlist, preferredCaliber } });
-  state.memory = res.memory;
-  $('memoryEditor').classList.add('hidden');
-  renderMemory();
+  try {
+    const watchlist = $('memWatchlistInput').value.split(/[,，\s]+/).filter(Boolean);
+    const preferredCaliber = $('memCaliberInput').value.trim();
+    const res = await api('/api/memory', { method: 'PATCH', body: { watchlist, preferredCaliber } });
+    state.memory = res.memory;
+    $('memoryEditor').classList.add('hidden');
+    renderThesisWatch();
+    showToast('偏好已保存');
+  } catch (err) {
+    showToast(err.message, 'err');
+  }
 };
 
 $('pinThesisBtn').onclick = async () => {
   const rep = state.activeThread?.report;
   if (!rep?.targetThscode) return;
-  const assumptions = rep.suggestedTheses?.length ? rep.suggestedTheses : [`关注 ${rep.targetName} 的估值倍数与最新公告变化`];
-  const res = await api('/api/memory/theses', {
-    method: 'POST',
-    body: { thscode: rep.targetThscode, name: rep.targetName, assumptions, baseline: rep.baseline }
-  });
-  state.memory = res.memory;
-  renderMemory();
-  renderThesisWatch();
-  alert(`已将 ${rep.targetName} 加入「自选跟踪」`);
+  try {
+    const assumptions = rep.suggestedTheses?.length ? rep.suggestedTheses : [`关注 ${rep.targetName} 的估值倍数与最新公告变化`];
+    const res = await api('/api/memory/theses', {
+      method: 'POST',
+      body: { thscode: rep.targetThscode, name: rep.targetName, assumptions, baseline: rep.baseline }
+    });
+    state.memory = res.memory;
+    renderThesisWatch();
+    renderArtifact();
+    showToast(`已将 ${rep.targetName} 加入自选看板`);
+  } catch (err) {
+    showToast(err.message, 'err');
+  }
 };
 
 $('runWatchSilentBtn').onclick = async () => {
   $('runWatchSilentBtn').disabled = true;
+  $('runWatchSilentBtn').textContent = '正在核验全部自选标的...';
   try {
     const res = await api('/api/proactive/run', { method: 'POST', body: { mode: 'watch' } });
     state.proactiveLog = res.proactiveLog;
     state.memory = res.memory;
     renderThesisWatch();
+    const cnt = Array.isArray(res.entry) ? res.entry.length : 1;
+    showToast(`已完成 ${cnt} 只跟踪标的实时核验`);
   } catch (e) {
-    alert(e.message);
+    showToast(e.message, 'err');
   } finally {
     $('runWatchSilentBtn').disabled = false;
+    $('runWatchSilentBtn').textContent = '检查全部变化';
   }
+};
+
+$('fillSampleTradesBtn').onclick = () => {
+  $('tradeTextInput').value = [
+    '2026-12-02 寒武纪 买 1095 100股',
+    '2026-12-08 寒武纪 卖 965 100股',
+    '2026-12-11 寒武纪 买 1012 100股',
+    '2026-12-16 新易盛 买 168.5 300股',
+    '2026-12-19 新易盛 卖 174.2 300股',
+    '2026-12-23 新易盛 买 163.0 300股'
+  ].join('\n');
+  showToast('已填入匿名示例成交记录');
 };
 
 $('runTradeReviewBtn').onclick = async () => {
   $('runTradeReviewBtn').disabled = true;
   $('runTradeReviewBtn').textContent = '正在对照历史行情复盘...';
   try {
-    let trades = state.sampleTrades;
-    const rawTxt = ($('tradeJsonInput')?.value || '').trim();
-    if (rawTxt) trades = JSON.parse(rawTxt);
+    const rawText = ($('tradeTextInput')?.value || '').trim();
     const res = await api('/api/trades/review', {
       method: 'POST',
-      body: { trades, apiKeyOverride: getByokKey() }
+      withByok: true,
+      body: rawText ? { rawText } : { trades: state.sampleTrades }
     });
     state.latestTradeReview = res.review;
     renderTradeReview();
+    showToast('历史行为复盘完成');
   } catch (e) {
-    alert(`复盘失败：${e.message}`);
+    showToast(`复盘失败：${e.message}`, 'err');
   } finally {
     $('runTradeReviewBtn').disabled = false;
-    $('runTradeReviewBtn').textContent = '结合真实行情重新复盘';
+    $('runTradeReviewBtn').textContent = '对照历史行情开始复盘';
   }
 };
 
+// Compliance-complete Markdown export (includes compliance notice, [事实/推断/不确定] tags, forward/tech analysis, and full evidence appendix)
 $('exportMdBtn').onclick = () => {
   const rep = state.activeThread?.report;
+  const evList = state.activeThread?.evidence || [];
   if (!rep) return;
-  if (!window.confirm('确认将当前投研简报导出为 Markdown 文件？')) return;
+  const kindLbl = k => (k === 'FACT' ? '[事实]' : k === 'INFERENCE' ? '[推断]' : '[不确定]');
   const lines = [
     `# ${rep.headline}`,
-    `生成时间：${rep.generatedAt}`,
-    rep.degraded ? `\n> ⚠ 数据异常提示：${rep.degradationReasons.join('；')}\n` : '',
+    `> 生成时间：${rep.generatedAt} ｜ 模式：${rep.mode === 'deep' ? '深度研报' : '快速研判'}${rep.archetype ? ` ｜ 商业模式：${rep.archetype.label}` : ''}`,
+    '> **合规声明**：本简报严格基于公开金融数据源客观整理与确定性情景测算，仅供研究参考，**不构成任何确定性涨跌预测、收益承诺或买卖操作建议**。',
+    rep.complianceNotice ? `\n> **合规边界改写提示**：${rep.complianceNotice}` : '',
+    rep.degraded ? `\n> ⚠ **数据异常降级提示**：${rep.degradationReasons.join('；')}` : '',
+    rep.priceInHeadline ? `\n## 当前股价已计价预期\n${rep.priceInHeadline}` : '',
+    rep.summary ? `\n## 核心摘要\n${rep.summary}` : '',
     '\n## 核心驱动逻辑',
-    ...(rep.drivers || []).map(d => `- **${d.title}**：${d.text} ${(d.evidenceIds || []).map(id => `[${id}]`).join(' ')}`),
+    ...(rep.drivers || []).map(d => `- ${kindLbl(d.kind)} **${d.title}**：${d.text} ${(d.evidenceIds || []).map(id => `[${id}]`).join(' ')}`),
     '\n## 风险预警',
-    ...(rep.risks || []).map(r => `- **${r.title}**：${r.text} ${(r.evidenceIds || []).map(id => `[${id}]`).join(' ')}`)
-  ];
+    ...(rep.risks || []).map(r => `- ${kindLbl(r.kind)} **${r.title}**：${r.text} ${(r.evidenceIds || []).map(id => `[${id}]`).join(' ')}`),
+    rep.hiddenFindings?.length ? '\n## 容易被忽略的深度发现' : '',
+    ...(rep.hiddenFindings || []).map(f => `- ${kindLbl(f.kind)} **${f.title}**：${f.text} ${(f.evidenceIds || []).map(id => `[${id}]`).join(' ')}`),
+    rep.forwardScenario ? `\n## 未来 1–3 年情景测算（假设推演，非收益承诺）\n- **核心因子**：${rep.forwardScenario.coreFactor}\n- **定量情景**：${rep.forwardScenario.quantEstimate}\n- **硬验证指标**：${rep.forwardScenario.keyMilestones}` : '',
+    rep.technicalView ? `\n## 走势结构与主力资金\n- **趋势状态**：${rep.technicalView.trendStatus}\n- **资金流向**：${rep.technicalView.capitalFlow}\n- **延续强势条件**：${rep.technicalView.keepStrongCondition}\n- **转弱警惕位**：${rep.technicalView.turnWeakCondition}` : '',
+    '\n## 证据溯源台账附录',
+    ...evList.map(e => `- **[${e.id}]** ${e.tool}｜来源：${e.source}｜时点：${e.asOf}｜单位：${e.unit}｜状态：${e.quality}｜口径：${e.caliber}`),
+    '\n---\n*风险提示：市场有风险，投资需谨慎。本文件内情景假设偏离度仅反映数学敏感性，不代表目标价或未来收益承诺。*'
+  ].filter(Boolean);
+
+  const safeSlug = String(rep.targetThscode || 'report').replace(/[^A-Za-z0-9._-]/g, '_');
   const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `invest-x-buddy-${rep.targetThscode || 'report'}.md`;
+  a.download = `invest-x-buddy-${safeSlug}.md`;
   a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  showToast('已导出带溯源附录的 Markdown 简报');
 };
 
 bootstrap();
