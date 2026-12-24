@@ -1,0 +1,13 @@
+{
+  "name": "invest-x-buddy",
+  "version": "1.0.0",
+  "description": "投资 X Buddy — 面向投资研究者的个人 Agent 工作台（Agent Harness + 可验证投研体验）",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/harness.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

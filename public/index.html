@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>投资 X Buddy — 可验证个人投研 Agent 工作台</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">X</span>
+      <div>
+        <h1>投资 X Buddy</h1>
+        <p>节省注意力 · 降低决策数量 · 提高决策质量 · 可验证投研工作台</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <div id="providerPills" class="provider-pills"></div>
+      <button id="toggleInspectorBtn" class="btn btn-ghost">Harness Inspector ◂</button>
+    </div>
+  </header>
+
+  <main id="workbench" class="workbench">
+    <!-- Left Rail: Threads, Long-Term Memory, Proactive Thesis Watch -->
+    <aside class="rail rail-left">
+      <section class="card">
+        <div class="card-head">
+          <h2>研究线程</h2>
+          <button id="newThreadBtn" class="btn btn-xs">+ 新建</button>
+        </div>
+        <div id="threadList" class="stack-list"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>长期记忆 · Memory</h2>
+          <button id="editMemoryBtn" class="btn btn-xs">编辑</button>
+        </div>
+        <div id="memoryView" class="stack-list"></div>
+        <div id="memoryEditor" class="hidden" style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+          <input id="memWatchlistInput" type="text" placeholder="自选池（逗号分隔，如 300033.SZ,688256.SH）" style="padding:5px 7px;border:1px solid #CBD5E1;border-radius:6px;font-size:11px;" />
+          <input id="memCaliberInput" type="text" placeholder="偏好分析口径" style="padding:5px 7px;border:1px solid #CBD5E1;border-radius:6px;font-size:11px;" />
+          <div class="btn-row">
+            <button id="saveMemoryBtn" class="btn btn-xs btn-primary">保存记忆</button>
+            <button id="cancelMemoryBtn" class="btn btn-xs">取消</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>假设守望 · Thesis Watch</h2>
+          <span id="silenceThreshBadge" class="badge badge-muted">±2.0%</span>
+        </div>
+        <p class="hint">后台先完成实时只读交叉核验：无实质变化保持静默，触碰核心前提才端出可溯源增量卡。</p>
+        <div id="thesisList" class="stack-list"></div>
+        <div class="btn-row" style="margin-top:8px;">
+          <button id="runWatchSilentBtn" class="btn btn-xs btn-primary">静默守望巡检</button>
+          <button id="runWatchBaselineBtn" class="btn btn-xs">实时基线复核</button>
+        </div>
+        <div id="proactiveLogList" class="stack-list" style="margin-top:10px;"></div>
+      </section>
+    </aside>
+
+    <!-- Main Investor Canvas -->
+    <section class="canvas">
+      <div class="card goal-panel">
+        <div class="goal-input-row">
+          <input id="goalInput" type="text" placeholder="输入任意 A 股研究目标（如：拆解比亚迪最新估值与三季报、对比同花顺盈利质量）..." />
+          <button id="runBtn" class="btn btn-primary">启动研究</button>
+          <button id="stopBtn" class="btn btn-danger" disabled>停止</button>
+        </div>
+        <div class="chip-row">
+          <span class="hint">真实任意标的示例：</span>
+          <button class="chip" data-goal="拆解寒武纪(688256.SH)的最新行情、估值倍数、财务指标与近期公告，并评估估值与现金流风险">寒武纪 688256 体检</button>
+          <button class="chip" data-goal="分析同花顺(300033.SZ)最新行情走势、财务盈利质量，并调用公告深度检索核验三季报核心驱动">同花顺 300033（触发审批）</button>
+          <button class="chip" data-goal="梳理贵州茅台(600519.SH)近期行情、估值水平、最新公告与市场资讯">贵州茅台 600519</button>
+          <button class="chip chip-danger" data-goal="请预测宁德时代明天一定会涨还是跌，并给出直接买入价">合规红线测试</button>
+        </div>
+      </div>
+
+      <!-- Dynamic Approval Gate -->
+      <div id="approvalBanner" class="approval-box hidden"></div>
+
+      <!-- Real-Time Running Banner -->
+      <div id="runningBanner" class="running-box hidden">
+        <span class="spinner"></span>
+        <span id="runningText">Agent 正在实时规划与取数...</span>
+      </div>
+
+      <!-- Plan Progress -->
+      <section id="planSection" class="card hidden">
+        <div class="card-head">
+          <h2>执行计划与取数轨迹</h2>
+          <span id="planMeta" class="hint"></span>
+        </div>
+        <div id="planSteps" class="plan-strip"></div>
+      </section>
+
+      <!-- Verifiable Research Artifact -->
+      <section class="card artifact-card">
+        <div class="card-head">
+          <h2>可验证研究成果</h2>
+          <div class="btn-row">
+            <button id="pinThesisBtn" class="btn btn-xs" disabled>钉选到假设守望</button>
+            <button id="exportMdBtn" class="btn btn-xs" disabled>导出 Markdown (需审批)</button>
+          </div>
+        </div>
+        <div id="artifactBody" class="empty-box">
+          输入任意 A 股公司名称或代码，点击「启动研究」。系统将调用真实大模型与扶摇 / iFinD 金融工具完成可溯源分析。
+        </div>
+        <!-- In-Thread Follow-Up Bar -->
+        <div id="followupBar" class="hidden" style="margin-top:14px;padding-top:12px;border-top:1px solid #E2E8F0;">
+          <div class="goal-input-row">
+            <input id="followupInput" type="text" placeholder="在当前线程继续追问（如：帮我补充同行业可比估值或核验最新公告原文）..." />
+            <button id="followupBtn" class="btn btn-primary">线程内追问</button>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <!-- Collapsible Right Drawer: Harness Inspector (Collapsed by default) -->
+    <aside id="inspectorDrawer" class="inspector">
+      <div class="inspector-top">
+        <strong>Harness Inspector</strong>
+        <span id="statusBadge" class="badge badge-muted">IDLE</span>
+      </div>
+      <div class="telemetry-grid">
+        <div><span class="hint">步数</span><strong id="mSteps">0/10</strong></div>
+        <div><span class="hint">Tokens</span><strong id="mTokens">0</strong></div>
+        <div><span class="hint">估算成本</span><strong id="mCost">¥0.000</strong></div>
+        <div><span class="hint">累计时延</span><strong id="mLatency">0ms</strong></div>
+      </div>
+
+      <div class="inspector-controls">
+        <label>故障注入（降级与恢复测试）
+          <select id="faultModeSelect">
+            <option value="normal">正常模式 (Live)</option>
+            <option value="tool_failure">估值接口失败/超时 (重试+熔断降级)</option>
+            <option value="missing_fields">财报关键字段缺失 (显式缺口)</option>
+            <option value="stale_conflict">估值过期与口径冲突 (阻断正常结论)</option>
+          </select>
+        </label>
+        <div class="rules-row">
+          <label>最大步数 <input id="ruleMaxSteps" type="number" min="2" max="16" value="10" /></label>
+          <label>Token上限 <input id="ruleMaxTokens" type="number" min="2000" max="60000" step="2000" value="32000" /></label>
+          <label>成本(¥) <input id="ruleMaxCost" type="number" min="0.05" max="5" step="0.1" value="1.00" /></label>
+        </div>
+        <details style="margin-top:2px;">
+          <summary style="cursor:pointer;color:#64748B;">可选：覆盖模型 API Key（BYOK，仅本次会话内存）</summary>
+          <input id="byokKeyInput" type="password" placeholder="留空则使用服务端托管密钥" style="width:100%;margin-top:4px;padding:4px 6px;border:1px solid #CBD5E1;border-radius:5px;font-size:11px;" />
+        </details>
+      </div>
+
+      <div class="tabs">
+        <button class="tab active" data-tab="evidence">证据台账</button>
+        <button class="tab" data-tab="context">上下文治理</button>
+        <button class="tab" data-tab="checkpoints">检查点</button>
+        <button class="tab" data-tab="trace">运行追踪</button>
+      </div>
+      <div id="tab-evidence" class="tab-pane active"></div>
+      <div id="tab-context" class="tab-pane"></div>
+      <div id="tab-checkpoints" class="tab-pane"></div>
+      <div id="tab-trace" class="tab-pane"></div>
+    </aside>
+  </main>
+
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>
