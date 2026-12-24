@@ -5,7 +5,7 @@
 ## 在线体验（永久公网地址）
 
 - **Web 产品 URL**：https://invest-x-buddy-production.up.railway.app
-- **源代码仓库**：https://github.com/hannahchan1030/invest-x-buddy
+- **源代码仓库**：https://github.com/chenxinran807-bot/invest-x-buddy
 - **推荐体验路径（零预置假数据，全实时运行）**：
   1. **深度排雷（点击输入框左侧切换为 `深研`）**：输入 `分析昭衍新药(603127.SH)扣非主业与生物资产剪刀差、当前市值已计价预期与资金走势`（约 30 秒，穿透机构调研原文与 ROE 剪刀差，揭示表观 PE 失真）。
   2. **双股平权对比（默认 `快研`）**：输入 `对比贵州茅台和五粮液的估值、盈利质量、现金流与主力资金结构`（约 25 秒，并发拉取两家同口径估值与财务质量）。
