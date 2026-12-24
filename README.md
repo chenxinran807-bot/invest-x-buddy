@@ -2,8 +2,9 @@
 
 > **核心产品原则**：帮助投资者节省注意力、提高注意力使用效率、降低决策数量、提高决策质量。
 
-- **公网体验地址**：`https://repeat-postcard-piece-robin.trycloudflare.com`（由本机全栈 Node.js 服务 + Cloudflare Quick Tunnel 暴露；仓库内亦附 `Dockerfile`，可一键部署至任意公网容器平台如 Render / Railway / Fly.io）
-- **本地体验地址**：`http://127.0.0.1:3088`（或运行 `npm start` 启动于 `http://127.0.0.1:3000`）
+- **在线公网体验地址（24h 云端托管）**：`https://invest-x-buddy-production.up.railway.app`（部署于 Railway 云端容器，已通过外网 `GET /api/health` 与实时金融取数实测，不依赖本地电脑）
+- **源代码仓库**：`https://github.com/chenxinran807-bot/invest-x-buddy`
+- **本地启动地址**：运行 `npm start` 启动于 `http://127.0.0.1:3000`
 
 ---
 
@@ -81,5 +82,5 @@ node tests/live-smoke.mjs
 - **AI 的角色**：驱动研究计划拆解、工具动态选择与参数生成、正反双视角证据综合与可跟踪假设提炼；所有金融数值严格来自工具原始字段，合规拦截与降级门控由确定性代码兜底。
 - **已知边界与刻意未做事项（24 小时聚焦减法）**：
   - 当前使用服务端 JSON 文件持久化（`.data/store.json`），适合个人单机工作台；多人多租户鉴权与分布式数据库未做；
-  - 刻意砍掉了多阶段定时提醒全家桶、交易下单执行、复杂多线程分叉对比与估值滑块沙盒，集中精力打穿「任意 A 股真 LLM + 真扶摇/iFinD 取数 + 真上下文治理 + 审批检查点 + 单一 Thesis Watch 闭环」；
-  - 临时公网隧道链接依赖宿主机在线状态，长期稳定对外部署建议使用仓库自带 `Dockerfile` 托管至公网容器服务。
+  - 刻意砍掉了多阶段定时提醒全家桶、交易下单执行、复杂多线程分叉对比与估值滑块沙盒，集中精力打穿「任意 A 股真 LLM + 真扶摇/iFinD 取数 + 实时异步轮询与手动停止 + 真上下文治理 + 审批与检查点回滚续跑 + 线程内追问 + 单一 Thesis Watch 闭环」；
+  - 公网服务默认启用单 IP 每小时频控保护（并支持在右侧 `Harness Inspector` 中填入自有模型 API Key 覆盖）。
