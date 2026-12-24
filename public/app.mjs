@@ -230,6 +230,23 @@ function renderComposerAssist() {
   });
 }
 
+const HUMAN_TOOL_LABELS = {
+  fuyao_search_ticker: '确认公司证券代码',
+  fuyao_quote_snapshot: '核对最新行情与成交表现',
+  fuyao_kline_daily: '拉取近期走势与量价结构',
+  fuyao_valuation_snapshot: '查验市盈率、市净率与现金流估值',
+  fuyao_financial_indicators: '拆解最新定期报告盈利与现金流质量',
+  fuyao_notice_list: '梳理近期交易所正式公告',
+  subagent_peer_and_industry: '横向对比同业估值与行业景气度',
+  ifind_search_trending_news: '检索近期行业热点与市场舆情',
+  ifind_search_edb: '查阅宏观与行业景气指标',
+  ifind_search_notice: '深度检索公司公告原文细节'
+};
+
+function humanToolLabel(name) {
+  return HUMAN_TOOL_LABELS[name] || '核验公开市场数据';
+}
+
 function renderRunState() {
   const st = state.activeThread?.status || 'IDLE';
   const running = isRunningStatus(st);
@@ -239,9 +256,13 @@ function renderRunState() {
   $('stopBtn').classList.toggle('hidden', !stoppable);
   $('runningBanner').classList.toggle('hidden', !running);
   if (running) {
-    const stepCount = state.activeThread?.telemetry?.steps || 0;
-    const lastTrace = state.activeThread?.trace?.[state.activeThread.trace.length - 1]?.message || '正在查询行情、财报与公告...';
-    $('runningText').textContent = `研究中（${stepCount} 步）· ${lastTrace}`;
+    const plan = state.activeThread?.plan || [];
+    const lastStep = plan[plan.length - 1];
+    const lastNote = (state.activeThread?.narrative || []).filter(n => n.type === 'note').at(-1)?.text;
+    const msg = lastStep
+      ? `正在${humanToolLabel(lastStep.tool)}...`
+      : (lastNote || '正在梳理研究思路并查验公开数据...');
+    $('runningText').textContent = msg;
   }
 }
 
@@ -442,10 +463,10 @@ function renderApproval() {
   box.classList.remove('hidden');
   box.innerHTML = `
     <div class="approval-title">需要你确认后再继续</div>
-    <div style="font-size:12.5px;">即将调用深度检索 <code>${escapeHtml(p.toolName)}</code>（预估费用 ¥${p.estCostCny}）</div>
-    <div class="micro">${escapeHtml(p.reason)}</div>
-    <div class="btn-row" style="margin-top:2px;">
-      <button id="btnApprove" class="btn btn-primary btn-xs">同意调用</button>
+    <div style="font-size:13px;color:var(--ink);">下一步将<strong>${escapeHtml(humanToolLabel(p.toolName))}</strong>（涉及深度公告检索，预估查询成本 ¥${p.estCostCny}）</div>
+    <div class="micro">你可以同意继续核验原文细节，或跳过此步仅基于已核验数据生成简报。</div>
+    <div class="btn-row" style="margin-top:4px;">
+      <button id="btnApprove" class="btn btn-primary btn-xs">同意继续</button>
       <button id="btnReject" class="btn btn-warn btn-xs">跳过这项</button>
       <button id="btnAbort" class="btn btn-danger btn-xs">停止研究</button>
     </div>
@@ -463,26 +484,31 @@ function renderPlan() {
   if (!narrative.length && !plan.length) { sec.classList.add('hidden'); return; }
   sec.classList.remove('hidden');
   const ok = plan.filter(s => s.status === 'completed').length;
-  $('planMeta').textContent = `${ok}/${plan.length} 项已核验`;
+  $('planMeta').textContent = `已完成 ${ok} 项公开数据核验`;
 
+  // Keep collapsed by default once finished; while running show clean human thought steps only
   const det = $('narrativeDetails');
-  if (det) det.open = isRunningStatus(t?.status) || !t?.report;
+  if (det) det.open = isRunningStatus(t?.status) && !t?.report;
 
-  $('planSteps').innerHTML = narrative.length > 0
-    ? narrative.map(item => {
-        if (item.type === 'user') return `<div class="narr-user">研究问题：${escapeHtml(item.text)}</div>`;
-        if (item.type === 'note') return `<div class="narr-note">${escapeHtml(item.text)}</div>`;
-        const isBad = item.status !== 'ok';
-        return `<div class="tool-row ${isBad ? 'degraded' : ''}">
-          <div class="tool-row-left"><span>${isBad ? '⚠' : '✓'}</span><span class="tool-row-name">${escapeHtml(item.tool)}</span></div>
-          ${item.evidenceId ? `<button class="eye-btn" data-cite="${item.evidenceId}">👁 ${item.evidenceId}</button>` : ''}
-        </div>`;
-      }).join('')
-    : plan.map((s, idx) => `<div class="tool-row ${s.status === 'degraded' ? 'degraded' : ''}">
-        <div class="tool-row-left"><span>${s.status === 'completed' ? '✓' : '…'}</span><span class="tool-row-name">${idx + 1}. ${escapeHtml(s.tool)}</span></div>
-        ${s.evidenceId ? `<button class="eye-btn" data-cite="${s.evidenceId}">👁 ${s.evidenceId}</button>` : ''}
-      </div>`).join('');
-
+  // Deduplicate consecutive identical notes and display human-readable thought steps (NO raw tool/field codes)
+  const items = [];
+  for (const item of narrative) {
+    if (item.type === 'user') {
+      items.push(`<div class="narr-user">研究问题：${escapeHtml(item.text)}</div>`);
+    } else if (item.type === 'note') {
+      items.push(`<div class="narr-note">${escapeHtml(item.text)}</div>`);
+    } else if (item.type === 'tool') {
+      const isBad = item.status !== 'ok';
+      items.push(`<div class="tool-row ${isBad ? 'degraded' : ''}">
+        <div class="tool-row-left">
+          <span>${isBad ? '⚠' : '✓'}</span>
+          <span style="color:var(--ink);font-size:12px;">${escapeHtml(humanToolLabel(item.tool))}</span>
+        </div>
+        ${item.evidenceId ? `<button class="eye-btn" data-cite="${item.evidenceId}">原文 ${item.evidenceId}</button>` : ''}
+      </div>`);
+    }
+  }
+  $('planSteps').innerHTML = items.join('');
   sec.querySelectorAll('[data-cite]').forEach(b => { b.onclick = () => focusEvidence(b.dataset.cite); });
 }
 

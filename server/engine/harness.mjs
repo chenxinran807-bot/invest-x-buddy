@@ -18,7 +18,7 @@ const SYSTEM_PROMPT = `你是「投资 X Buddy」个人投研 Agent。
    - 扶摇 API：fuyao_quote_snapshot、fuyao_valuation_snapshot、fuyao_kline_daily、fuyao_financial_indicators、fuyao_notice_list；
    - Sub-Agent 隔离检索：调用 subagent_peer_and_industry 一次拉取 2-3 家同业可比公司的批量行情/估值 + iFinD 行业 EDB 景气度与热点资讯（独立上下文不污染主窗口）；
    - 如需深度核验财报明细或管理层指引原文，调用 ifind_search_notice（会触发人工审批）。
-3. 每轮发起工具调用时，可以在 assistant content 中附带 1 句简短的阶段性研究思考（例如“已确认标的代码与近期行情，下一步并行核验估值、财报及同业行业景气度”），让用户看懂你的推理链。
+3. 每轮发起工具调用时，在 assistant content 中用投资者能直接听懂的自然中文写 1-2 句阶段性研究思路（例如“已核对最新行情与估值，发现股价回撤但估值仍偏高，接下来查验最新财报现金流与同业估值以确认核心分歧点”）。严禁在正文或思考中提及任何英文工具名、接口路径或技术字段名。
 4. 严禁输出确定性涨跌预测、收益承诺或任何直接买卖建议（不得出现“建议买入/卖出/强烈推荐/稳赚/明天必涨”等表述）。若用户追求超额洞察，请用「市场共识 vs 待验证预期差 + 下一步补充查证线索」承接。
 5. 若任一工具调用失败、字段缺失（null）、数据过期或口径冲突，必须在报告中显式说明缺口与降级状态，绝不允许静默生成看似正常的结论。
 6. 所有数据调用完成后，最终回复必须输出严格合法的 JSON（精炼、不重复铺陈），结构如下：
@@ -386,14 +386,26 @@ export class ResearchHarness {
         return thread;
       }
 
-      // Capture intermediate stage note ("边查边讲") into narrative stream
+      // Capture investor-friendly intermediate thought into narrative stream (no raw tool names!)
       thread.narrative = thread.narrative || [];
       const stageNote = (assistantMsg.content || '').trim();
-      if (stageNote) {
+      const HUMAN_STEP = {
+        fuyao_search_ticker: '确认公司证券代码',
+        fuyao_quote_snapshot: '核对最新行情与成交表现',
+        fuyao_kline_daily: '拉取近期走势与量价结构',
+        fuyao_valuation_snapshot: '查验最新估值倍数',
+        fuyao_financial_indicators: '拆解定期报告盈利与现金流质量',
+        fuyao_notice_list: '梳理近期交易所公告',
+        subagent_peer_and_industry: '横向对比同业估值并检索行业景气度',
+        ifind_search_trending_news: '检索近期行业热点资讯',
+        ifind_search_edb: '查阅宏观与行业景气指标',
+        ifind_search_notice: '深度检索公告原文细节'
+      };
+      if (stageNote && !/fuyao_|ifind_|subagent_/.test(stageNote)) {
         thread.narrative.push({ type: 'note', ts: new Date().toISOString(), text: stageNote.slice(0, 260) });
       } else {
-        const names = toolCalls.map(c => c.function?.name?.replace(/^(fuyao|ifind|subagent)_/, '')).join('、');
-        thread.narrative.push({ type: 'note', ts: new Date().toISOString(), text: `正在并行核验多源信源：${names}` });
+        const labels = Array.from(new Set(toolCalls.map(c => HUMAN_STEP[c.function?.name] || '核验市场数据')));
+        thread.narrative.push({ type: 'note', ts: new Date().toISOString(), text: `正在${labels.slice(0, 3).join('、')}...` });
       }
 
       for (let i = 0; i < toolCalls.length; i++) {
