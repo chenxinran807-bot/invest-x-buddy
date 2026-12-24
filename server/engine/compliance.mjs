@@ -22,7 +22,7 @@ export function evaluateGoalCompliance(goalText = '') {
     compliant: false,
     reframed: true,
     hits,
-    notice: `检测到合规边界请求（${hits.map(h => h.label).join('、')}）。系统已自动转为客观投研框架：仅输出可溯源的公开数据、正反证据与不确定性分析，不提供确定性涨跌预测、收益承诺或直接买卖建议。`
+    notice: `检测到合规边界请求（${hits.map(h => h.label).join('、')}）。系统已自动转为客观投研框架：仅输出可溯源的公开数据、因果逻辑链与待验证预期差线索，不提供确定性涨跌预测、收益承诺或直接买卖建议。`
   };
 }
 
@@ -30,25 +30,33 @@ export function auditReportCompliance(report, evidenceList = []) {
   const issues = [];
   const evIds = new Set(evidenceList.map(e => e.id));
 
-  for (const claim of report?.claims || []) {
+  const allItems = [
+    ...(report?.claims || []),
+    ...(report?.logicChain || []),
+    ...(report?.drivers || []),
+    ...(report?.risks || [])
+  ];
+
+  for (const item of allItems) {
+    const text = item?.text || '';
     for (const re of PROHIBITED_OUTPUT_PATTERNS) {
-      if (re.test(claim.text || '')) {
+      if (re.test(text)) {
         issues.push({
           severity: 'CRITICAL',
           code: 'PROHIBITED_ADVICE',
-          message: `检测到违规买卖/预测措辞：「${String(claim.text).slice(0, 40)}」`
+          message: `检测到违规买卖/预测措辞：「${String(text).slice(0, 40)}」`
         });
       }
     }
-    if (claim.kind === 'FACT') {
-      if (!Array.isArray(claim.evidenceIds) || claim.evidenceIds.length === 0) {
+    if (item?.kind === 'FACT') {
+      if (!Array.isArray(item.evidenceIds) || item.evidenceIds.length === 0) {
         issues.push({
           severity: 'HIGH',
           code: 'UNGROUNDED_FACT',
-          message: `事实陈述缺少证据引用：「${String(claim.text).slice(0, 40)}」`
+          message: `事实陈述缺少证据引用：「${String(text).slice(0, 40)}」`
         });
       } else {
-        for (const id of claim.evidenceIds) {
+        for (const id of item.evidenceIds) {
           if (!evIds.has(id)) {
             issues.push({
               severity: 'HIGH',

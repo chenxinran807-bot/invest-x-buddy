@@ -15,7 +15,7 @@ export async function runThesisWatch({ store, thesisId = null, mode = 'watch' })
     : mem.theses[0];
 
   if (!thesis) {
-    throw new Error('长期记忆中暂无已守望的研究假设（请先完成一次个股研究并钉选假设）');
+    throw new Error('长期记忆中暂无持续跟踪标的（请先完成一次个股研究并加入跟踪）');
   }
 
   const thresholdPct = mem.proactivePreferences?.silenceThresholdPct ?? 2.0;
@@ -65,7 +65,7 @@ export async function runThesisWatch({ store, thesisId = null, mode = 'watch' })
     if (Math.abs(driftPct) >= thresholdPct) {
       deltas.push({
         type: 'PRICE_THRESHOLD',
-        text: `股价相对基线（¥${prev.price}）变动 ${driftPct >= 0 ? '+' : ''}${driftPct.toFixed(2)}%，超过守望静默阈值 ±${thresholdPct}% [W1]`,
+        text: `股价相对基线（¥${prev.price}）变动 ${driftPct >= 0 ? '+' : ''}${driftPct.toFixed(2)}%，超过静默阈值 ±${thresholdPct}% [W1]`,
         evidenceIds: ['W1']
       });
     }
@@ -88,7 +88,7 @@ export async function runThesisWatch({ store, thesisId = null, mode = 'watch' })
   if (curPcf !== null && Number(curPcf) < 0 && (isFirstScan || baselineRefresh)) {
     deltas.push({
       type: 'VALUATION_CASHFLOW_WATCH',
-      text: `实时估值核验显示 PCF_TTM=${Number(curPcf).toFixed(2)}x 为负、PE_TTM=${curPe !== null ? Number(curPe).toFixed(2) + 'x' : 'null'}，触及你守望的「估值与现金流匹配度」前提 [W2]`,
+      text: `实时估值核验显示 PCF_TTM=${Number(curPcf).toFixed(2)}x 为负、PE_TTM=${curPe !== null ? Number(curPe).toFixed(2) + 'x' : 'null'}，触及你持续跟踪的「估值与现金流匹配度」前提 [W2]`,
       evidenceIds: ['W2']
     });
   }
@@ -128,8 +128,8 @@ export async function runThesisWatch({ store, thesisId = null, mode = 'watch' })
     status: silent ? 'SILENT' : 'DELTA_CARD',
     thresholdPct,
     summary: silent
-      ? `已完成 ${thesis.name}(${thesis.thscode}) 实时只读巡检（现价 ¥${curPrice ?? '--'}，涨跌 ${curChgPct !== null ? Number(curChgPct).toFixed(2) + '%' : '--'}，无新公告），未触及守望假设与 ±${thresholdPct}% 阈值 → 保持静默，不打扰注意力。`
-      : `已完成 ${thesis.name}(${thesis.thscode}) 后台多源核验，发现 ${deltas.length} 项实质变化，已生成带原始字段溯源的 Thesis Delta 成品卡。`,
+      ? `已完成 ${thesis.name}(${thesis.thscode}) 实时只读巡检（现价 ¥${curPrice ?? '--'}，涨跌 ${curChgPct !== null ? Number(curChgPct).toFixed(2) + '%' : '--'}，无新公告），未触及跟踪前提与 ±${thresholdPct}% 阈值 → 保持静默，不打扰注意力。`
+      : `已完成 ${thesis.name}(${thesis.thscode}) 后台多源核验，发现 ${deltas.length} 项实质变化，已生成带原始字段溯源的增量简报。`,
     assumptionsChecked: thesis.assumptions,
     deltas,
     evidence,

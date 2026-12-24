@@ -1,9 +1,10 @@
 import * as fuyao from '../providers/fuyao.mjs';
 import * as ifind from '../providers/ifind.mjs';
+import { runPeerAndIndustrySubagent } from './subagent.mjs';
 
 export const PERMISSION_TIERS = {
   READ_STANDARD: { label: '标准只读', requiresApproval: false },
-  READ_HIGH_COST: { label: '高成本深度检索（需审批）', requiresApproval: true },
+  READ_HIGH_COST: { label: '高配额深度检索（需审批）', requiresApproval: true },
   WRITE_EXPORT: { label: '本地导出写入（需审批）', requiresApproval: true },
   TRADE_EXECUTION: { label: '交易下单（系统硬禁止）', requiresApproval: true, blocked: true }
 };
@@ -21,7 +22,7 @@ export class LiveToolRegistry {
         parameters: {
           type: 'object',
           properties: {
-            query: { type: 'string', description: '股票名称、简称或代码，例如 寒武纪、同花顺、600519' }
+            query: { type: 'string', description: '股票名称、简称或代码，例如 寒武纪、中际旭创、600519' }
           },
           required: ['query']
         },
@@ -32,11 +33,11 @@ export class LiveToolRegistry {
         provider: '扶摇 API',
         permission: 'READ_STANDARD',
         estCostCny: 0.002,
-        description: '获取一只或多只 A 股最新行情快照（最新价、涨跌幅、成交量、成交额、最高/最低/昨收）。thscodes 需为逗号分隔的完整代码，如 688256.SH。',
+        description: '批量获取一只或多只 A 股最新行情快照（最新价、涨跌幅、成交量、成交额）。支持逗号分隔最多 100 只代码做同业对比。',
         parameters: {
           type: 'object',
           properties: {
-            thscodes: { type: 'string', description: '完整 thscode，如 688256.SH 或 600519.SH,300750.SZ' }
+            thscodes: { type: 'string', description: '逗号分隔的完整 thscode，如 688256.SH 或 300502.SZ,300308.SZ,300394.SZ' }
           },
           required: ['thscodes']
         },
@@ -47,7 +48,7 @@ export class LiveToolRegistry {
         provider: '扶摇 API',
         permission: 'READ_STANDARD',
         estCostCny: 0.002,
-        description: '获取单只 A 股近期日线前复权历史 K 线及 5 日均线，用于走势判断与前端走势图渲染。',
+        description: '获取单只 A 股近期日线前复权历史 K 线及 5 日均线与成交量，用于走势与量价结构分析。',
         parameters: {
           type: 'object',
           properties: {
@@ -63,11 +64,11 @@ export class LiveToolRegistry {
         provider: '扶摇 API',
         permission: 'READ_STANDARD',
         estCostCny: 0.003,
-        description: '获取 A 股最新估值快照（PE_TTM、PE_MRQ、PB_MRQ、PS_TTM、PCF_TTM）。',
+        description: '批量获取一只或多只 A 股最新估值快照（PE_TTM、PE_MRQ、PB_MRQ、PS_TTM、PCF_TTM）。支持逗号分隔多只同业股票横向对比。',
         parameters: {
           type: 'object',
           properties: {
-            thscodes: { type: 'string', description: '完整 thscode，如 688256.SH' }
+            thscodes: { type: 'string', description: '逗号分隔的完整 thscode，如 688256.SH,688041.SH,000977.SZ' }
           },
           required: ['thscodes']
         },
@@ -126,7 +127,7 @@ export class LiveToolRegistry {
         provider: '扶摇 API',
         permission: 'READ_STANDARD',
         estCostCny: 0.002,
-        description: '获取单只 A 股最新交易所公告列表（标题、日期、原文链接）。',
+        description: '获取单只 A 股最新交易所公告列表（标题、日期、原文链接），用于构建事件时间线。',
         parameters: {
           type: 'object',
           properties: {
@@ -138,30 +139,66 @@ export class LiveToolRegistry {
         handler: async ({ thscode, limit = 6 }) => fuyao.getNoticeList(thscode, limit)
       },
       {
-        name: 'ifind_search_news',
-        provider: 'iFinD MCP',
+        name: 'subagent_peer_and_industry',
+        provider: 'Sub-Agent 隔离检索',
         permission: 'READ_STANDARD',
-        estCostCny: 0.005,
-        description: '通过同花顺 iFinD MCP 检索最新财经新闻资讯与行业动态片段。',
+        estCostCny: 0.008,
+        description: '派发独立上下文窗口的 Sub-Agent 一次性并发完成：同业可比公司批量行情/估值对比 + iFinD 行业宏观 EDB 搜索 + 近期热点事件检索，仅向主 Agent 返回精炼摘要，避免主上下文爆炸。',
         parameters: {
           type: 'object',
           properties: {
-            query: { type: 'string', description: '检索问句，例如 寒武纪 最新芯片业务进展与风险' }
+            primaryThscode: { type: 'string', description: '主研究标的 thscode，如 688256.SH' },
+            peerThscodes: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '2-3 只同业可比 A 股完整 thscode，例如 ["688041.SH", "000977.SZ"]'
+            },
+            industryQuery: { type: 'string', description: '行业景气度或热点检索关键词，如 国产AI算力芯片 景气度 产能' }
+          },
+          required: ['primaryThscode', 'industryQuery']
+        },
+        handler: async (args, faultMode) => runPeerAndIndustrySubagent({ ...args, faultMode })
+      },
+      {
+        name: 'ifind_search_trending_news',
+        provider: 'iFinD MCP',
+        permission: 'READ_STANDARD',
+        estCostCny: 0.005,
+        description: '通过同花顺 iFinD MCP 检索近期高时效事件驱动与行业热点新闻片段。',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: '热点检索问句，例如 光模块 1.6T 行业最新进展' }
           },
           required: ['query']
         },
-        handler: async ({ query }) => ifind.callIfindTool('search_news', { query })
+        handler: async ({ query }) => ifind.callIfindTool('search_trending_news', { query })
+      },
+      {
+        name: 'ifind_search_edb',
+        provider: 'iFinD MCP',
+        permission: 'READ_STANDARD',
+        estCostCny: 0.005,
+        description: '通过同花顺 iFinD MCP 搜索宏观及行业经济数据库（EDB）指标目录与口径。',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: '宏观或行业经济指标关键词，如 集成电路产量 或 新能源汽车销量' }
+          },
+          required: ['query']
+        },
+        handler: async ({ query }) => ifind.callIfindTool('search_edb', { query })
       },
       {
         name: 'ifind_search_notice',
         provider: 'iFinD MCP',
         permission: 'READ_HIGH_COST',
         estCostCny: 0.02,
-        description: '通过同花顺 iFinD MCP 进行深度公告段落语义检索（高配额消耗，需用户审批确认）。适合做财报深度核验、风险事项或管理层指引查证。',
+        description: '通过同花顺 iFinD MCP 进行深度公告段落语义检索（高配额消耗，需用户审批确认）。适合核验财报明细、订单指引或风险事项原文。',
         parameters: {
           type: 'object',
           properties: {
-            query: { type: 'string', description: '公告语义检索问句，例如 寒武纪 2026年三季报 营收与研发费用' }
+            query: { type: 'string', description: '公告语义检索问句，例如 寒武纪 2026年三季报 存货与预付款项' }
           },
           required: ['query']
         },
@@ -258,7 +295,6 @@ export class LiveToolRegistry {
       const warnings = [...(res.warnings || [])];
       let quality = res.quality || 'OK';
 
-      // Real data integrity guard: detect empty result sets
       if (quality === 'OK' && Array.isArray(res.raw?.items) && res.raw.items.length === 0) {
         quality = 'EMPTY_DATA';
         warnings.push('上游返回空数据集（items=[]），请确认标的或报告期是否存在数据');
@@ -275,7 +311,9 @@ export class LiveToolRegistry {
         unit: res.unit,
         caliber: res.caliber,
         raw: res.raw,
-        latencyMs: Date.now() - t0,
+        distilledForLead: res.distilledForLead || null,
+        isolatedTokensSaved: res.isolatedTokensSaved || 0,
+        latencyMs: res.latencyMs || (Date.now() - t0),
         costCny: tool.estCostCny
       };
     } catch (err) {

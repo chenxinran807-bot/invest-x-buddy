@@ -8,34 +8,18 @@ const SEED_PATH = path.resolve(__dirname, '..', 'seed.json');
 
 const DEFAULT_STORE = {
   memory: {
-    watchlist: ['300033.SZ', '688256.SH', '600519.SH'],
+    watchlist: ['688256.SH', '600519.SH'],
     preferredCaliber: 'PE_TTM / PB_MRQ / 经营现金流质量与公告交叉核验',
     proactivePreferences: {
       silenceThresholdPct: 2.0,
       quietWhenNoDelta: true,
       feedbackHistory: []
     },
-    theses: [
-      {
-        id: 'th_seed_1',
-        thscode: '688256.SH',
-        name: '寒武纪',
-        assumptions: [
-          '关注高估值倍数（PE_TTM / PS_TTM）与现金流（PCF_TTM）的匹配度变化',
-          '跟踪交易所重大公告与定期报告中的盈利拐点信号'
-        ],
-        baseline: {
-          price: null,
-          pe_ttm: null,
-          latestNoticeSeq: null,
-          savedAt: null
-        },
-        createdAt: new Date().toISOString()
-      }
-    ]
+    theses: []
   },
   threads: [],
-  proactiveLog: []
+  proactiveLog: [],
+  latestTradeReview: null
 };
 
 export class FileStore {
@@ -50,12 +34,6 @@ export class FileStore {
         const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
         if (parsed && parsed.memory && Array.isArray(parsed.threads)) {
           return parsed;
-        }
-      }
-      if (this.filePath === path.join(CONFIG.dataDir, 'store.json') && fs.existsSync(SEED_PATH)) {
-        const seeded = JSON.parse(fs.readFileSync(SEED_PATH, 'utf8'));
-        if (seeded && seeded.memory && Array.isArray(seeded.threads)) {
-          return seeded;
         }
       }
     } catch {
@@ -134,6 +112,16 @@ export class FileStore {
     return this.state.proactiveLog;
   }
 
+  getLatestTradeReview() {
+    return this.state.latestTradeReview || null;
+  }
+
+  saveTradeReview(review) {
+    this.state.latestTradeReview = review;
+    this.save();
+    return review;
+  }
+
   listThreads() {
     return this.state.threads.map(t => ({
       id: t.id,
@@ -161,6 +149,7 @@ export class FileStore {
       stopRules,
       compliance: null,
       plan: [],
+      narrative: [],
       messages: [],
       evidence: [],
       trace: [],
@@ -170,6 +159,8 @@ export class FileStore {
       contextStats: {
         compactionCount: 0,
         l1ClearedCount: 0,
+        subagentCalls: 0,
+        isolatedTokensSaved: 0,
         totalSavedTokens: 0
       },
       telemetry: {
@@ -208,6 +199,7 @@ export class FileStore {
       ts: new Date().toISOString(),
       status: thread.status,
       plan: structuredClone(thread.plan),
+      narrative: structuredClone(thread.narrative || []),
       messages: structuredClone(thread.messages),
       evidence: structuredClone(thread.evidence),
       pendingApproval: structuredClone(thread.pendingApproval),
@@ -225,6 +217,7 @@ export class FileStore {
     if (!ckpt) return null;
     thread.status = ckpt.status;
     thread.plan = structuredClone(ckpt.plan);
+    thread.narrative = structuredClone(ckpt.narrative || []);
     thread.messages = structuredClone(ckpt.messages);
     thread.evidence = structuredClone(ckpt.evidence);
     thread.pendingApproval = structuredClone(ckpt.pendingApproval);

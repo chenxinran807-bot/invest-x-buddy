@@ -9,6 +9,7 @@ import { LiveToolRegistry } from './server/engine/toolRegistry.mjs';
 import { ResearchHarness } from './server/engine/harness.mjs';
 import { computeContextMetrics } from './server/engine/context.mjs';
 import { runThesisWatch } from './server/engine/thesisWatch.mjs';
+import { runTradeReview, ANONYMOUS_SAMPLE_TRADES } from './server/engine/tradeReview.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -90,8 +91,23 @@ const server = http.createServer(async (req, res) => {
         threads: store.listThreads(),
         memory: store.getMemory(),
         proactiveLog: store.listProactiveLog(),
+        latestTradeReview: store.getLatestTradeReview(),
+        sampleTrades: ANONYMOUS_SAMPLE_TRADES,
         tools: toolRegistry.listPublic()
       });
+    }
+
+    if (pathname === '/api/trades/review' && req.method === 'POST') {
+      if (!checkRateLimit(req, 25)) {
+        return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
+      }
+      const body = await readBody(req);
+      const review = await runTradeReview({
+        trades: body.trades || ANONYMOUS_SAMPLE_TRADES,
+        apiKeyOverride: body.apiKeyOverride || ''
+      });
+      store.saveTradeReview(review);
+      return sendJson(res, 200, { review });
     }
 
     if (pathname === '/api/threads' && req.method === 'POST') {

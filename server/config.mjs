@@ -35,7 +35,7 @@ export const CONFIG = {
   ifindMcpAuth: env('IFIND_MCP_AUTH', ''),
   llmBaseUrl: env('LLM_BASE_URL', 'https://api.kimi.com/coding/v1'),
   llmApiKey: env('LLM_API_KEY', ''),
-  llmModel: env('LLM_MODEL', 'kimi-for-coding'),
+  llmModel: env('LLM_MODEL', 'k3.2-flash'),
   llmUserAgent: env('LLM_USER_AGENT', 'KimiCLI/1.0'),
   dataDir: path.resolve(process.cwd(), '.data')
 };

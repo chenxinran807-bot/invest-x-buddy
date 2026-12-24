@@ -8,6 +8,7 @@ import { FileStore } from '../server/engine/store.mjs';
 import { ResearchHarness } from '../server/engine/harness.mjs';
 import { evaluateGoalCompliance, auditReportCompliance } from '../server/engine/compliance.mjs';
 import { LiveToolRegistry } from '../server/engine/toolRegistry.mjs';
+import { analyzeTradesAgainstBars } from '../server/engine/tradeReview.mjs';
 
 function makeTempStore() {
   const f = path.join(os.tmpdir(), `ixb-test-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
@@ -233,4 +234,24 @@ test('4. 合规边界：拦截涨跌预测与买卖建议，核验器捕获违�
   assert.ok(badAudit.issues.some(i => i.code === 'PROHIBITED_ADVICE'));
   assert.ok(badAudit.issues.some(i => i.code === 'UNGROUNDED_FACT'));
   assert.ok(badAudit.issues.some(i => i.code === 'SILENT_DEGRADATION'));
+});
+
+test('5. 交易行为复盘：确定性核算追涨杀跌区间分位与做 T 净盈亏', () => {
+  const bars = [
+    { date: '12-01', open: 100, high: 102, low: 98, close: 100 },
+    { date: '12-02', open: 100, high: 120, low: 100, close: 118 },
+    { date: '12-05', open: 116, high: 117, low: 101, close: 102 },
+    { date: '12-08', open: 103, high: 112, low: 102, close: 110 }
+  ];
+  const trades = [
+    { id: 'T1', date: '2026-12-02', thscode: '688256.SH', name: '测试股', side: 'BUY', price: 118, shares: 100 },
+    { id: 'T2', date: '2026-12-05', thscode: '688256.SH', name: '测试股', side: 'SELL', price: 102, shares: 100 },
+    { id: 'T3', date: '2026-12-08', thscode: '688256.SH', name: '测试股', side: 'BUY', price: 110, shares: 100 }
+  ];
+  const res = analyzeTradesAgainstBars(trades, { '688256.SH': bars });
+  assert.equal(res.chasingCount, 2, '高位追涨与大涨追回均应被识别');
+  assert.equal(res.panicSellCount, 1, '低位杀跌应被识别');
+  assert.equal(res.tSummary.pairCount, 1);
+  assert.equal(res.tSummary.winCount, 0, '低卖高接做飞应判定为做T失败');
+  assert.ok(res.tSummary.netPnlYuan < 0);
 });

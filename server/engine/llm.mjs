@@ -1,6 +1,6 @@
 import { CONFIG } from '../config.mjs';
 
-export async function callLLM({ messages, tools = null, temperature = 1, maxTokens = 4096, apiKeyOverride = '' }) {
+export async function callLLM({ messages, tools = null, temperature = 1, maxTokens = 5000, apiKeyOverride = '' }) {
   const apiKey = apiKeyOverride || CONFIG.llmApiKey;
   if (!apiKey) {
     throw new Error('LLM_API_KEY 未配置（请在服务端环境或设置抽屉中填入 Key）');
@@ -37,7 +37,7 @@ export async function callLLM({ messages, tools = null, temperature = 1, maxToke
 
   const t0 = Date.now();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 45000);
+  const timer = setTimeout(() => controller.abort(), 90000);
   try {
     const res = await fetch(`${CONFIG.llmBaseUrl}/chat/completions`, {
       method: 'POST',

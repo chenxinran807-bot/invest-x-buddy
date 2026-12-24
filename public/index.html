@@ -2,169 +2,212 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>投资 X Buddy — 可验证个人投研工作台</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>投资 X Buddy — 个人投研助手</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark">X</span>
-      <h1>投资 X Buddy<span class="brand-sub">可验证个人投研工作台</span></h1>
+  <!-- Ultra-Clean Native App Header -->
+  <header class="app-header">
+    <div class="header-left">
+      <span style="font-weight:700;font-size:14px;letter-spacing:-0.01em;">X Buddy</span>
     </div>
-    <div class="topbar-right">
-      <div id="liveSummary" class="live-indicator" title="实时数据源与大模型连接状态">
-        <span class="live-dot"></span><span>数据已连接</span>
-      </div>
-      <button id="toggleInspectorBtn" class="btn btn-ghost btn-xs">Inspector</button>
+    <div class="header-center">
+      <div id="headerTarget" class="header-title">投资 X Buddy</div>
+      <div id="liveSummary" class="header-sub"><span class="live-dot"></span><span>实时数据已连接</span></div>
+    </div>
+    <div class="header-right">
+      <button id="newThreadTopBtn" class="icon-btn">+ 新研究</button>
+      <button id="toggleInspectorBtn" class="icon-btn desktop-only">透视</button>
     </div>
   </header>
 
-  <!-- Mobile Tab Bar -->
-  <nav class="mobile-nav" aria-label="视图切换">
-    <button id="mTabCanvas" class="active">研究画布</button>
-    <button id="mTabRail">线程与守望</button>
-    <button id="mTabInspector">Harness 透视</button>
-  </nav>
+  <!-- App Shell: Desktop 2/3-col, Mobile 3-Tab Native App -->
+  <main id="appShell" class="app-shell" data-mobile-tab="research">
+    <!-- Pane 1 (Left on Desktop / Tab 2 "自选" on Mobile) -->
+    <aside class="pane-watch">
+      <div class="search-bar">
+        <span class="search-icon">⌕</span>
+        <input id="watchSearchInput" type="search" placeholder="搜索股票、代码或历史研究..." />
+        <button id="clearSearchBtn" class="quote-clear hidden" aria-label="清除搜索">✕</button>
+      </div>
+      <div id="quickSearchAction" class="hidden"></div>
 
-  <main id="workbench" class="workbench">
-    <!-- Left Rail: Threads, Memory, Thesis Watch -->
-    <aside class="rail rail-left">
-      <section class="card card-tight">
+      <div class="seg-switch" role="tablist">
+        <button id="segWatchBtn" class="seg-btn active">自选看板</button>
+        <button id="segReviewBtn" class="seg-btn">交易复盘</button>
+      </div>
+
+      <!-- Sub-view A: Watchlist Board -->
+      <div id="watchSubView" style="display:flex;flex-direction:column;gap:12px;">
+        <section class="card">
+          <div class="card-head">
+            <h2>自选跟踪看板</h2>
+            <span id="silenceThreshBadge" class="badge badge-muted">±2.0%</span>
+          </div>
+          <div id="thesisList" class="board-grid"></div>
+          <div style="margin-top:10px;">
+            <button id="runWatchSilentBtn" class="btn btn-xs btn-primary" style="width:100%;">检查全部变化</button>
+          </div>
+          <div id="proactiveLogList" class="stack-list" style="margin-top:10px;"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>我的偏好</h2>
+            <button id="editMemoryBtn" class="btn btn-xs">修改</button>
+          </div>
+          <div id="memoryView" class="stack-list"></div>
+          <div id="memoryEditor" class="hidden" style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+            <input id="memWatchlistInput" type="text" placeholder="自选股代码，逗号分隔" style="padding:7px 9px;border:1px solid #DCD8D0;border-radius:8px;" />
+            <input id="memCaliberInput" type="text" placeholder="你最看重的分析指标" style="padding:7px 9px;border:1px solid #DCD8D0;border-radius:8px;" />
+            <div class="btn-row">
+              <button id="saveMemoryBtn" class="btn btn-xs btn-primary">保存</button>
+              <button id="cancelMemoryBtn" class="btn btn-xs">取消</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Sub-view B: Post-Trade Behavior Review (Chasing / T-trade / Discipline) -->
+      <div id="reviewSubView" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+        <section class="card">
+          <div class="card-head">
+            <h2>交易行为复盘</h2>
+          </div>
+          <p class="micro" style="margin:0 0 8px;">粘贴你的成交记录，对照真实历史行情诊断是否追涨杀跌、做 T 是赚了还是做飞了，并提炼交易纪律。</p>
+          <div id="tradeReviewBody"></div>
+          <div style="margin-top:10px;">
+            <button id="runTradeReviewBtn" class="btn btn-xs btn-primary" style="width:100%;">开始交易复盘</button>
+          </div>
+          <details style="margin-top:10px;">
+            <summary class="micro" style="cursor:pointer;">粘贴或编辑成交记录（JSON，留空将使用匿名构造样本）</summary>
+            <textarea id="tradeJsonInput" rows="5" style="width:100%;margin-top:6px;padding:7px;border:1px solid #DCD8D0;border-radius:8px;font-family:var(--mono);"></textarea>
+          </details>
+        </section>
+      </div>
+
+      <!-- Unified History List (Always accessible inside "自选" tab on mobile & left rail on desktop) -->
+      <section class="card">
         <div class="card-head">
-          <h2>研究线程</h2>
-          <button id="newThreadBtn" class="btn btn-xs">+ 新建</button>
+          <h2>历史研究</h2>
         </div>
         <div id="threadList" class="stack-list"></div>
       </section>
-
-      <section class="card card-tight">
-        <div class="card-head">
-          <h2>长期记忆</h2>
-          <button id="editMemoryBtn" class="btn btn-xs">编辑</button>
-        </div>
-        <div id="memoryView" class="stack-list"></div>
-        <div id="memoryEditor" class="hidden" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
-          <input id="memWatchlistInput" type="text" placeholder="自选池，逗号分隔" style="padding:6px 8px;border:1px solid #DCD8D0;border-radius:6px;font-size:12px;" />
-          <input id="memCaliberInput" type="text" placeholder="偏好分析口径" style="padding:6px 8px;border:1px solid #DCD8D0;border-radius:6px;font-size:12px;" />
-          <div class="btn-row">
-            <button id="saveMemoryBtn" class="btn btn-xs btn-primary">保存</button>
-            <button id="cancelMemoryBtn" class="btn btn-xs">取消</button>
-          </div>
-        </div>
-      </section>
-
-      <section class="card card-tight">
-        <div class="card-head">
-          <h2>假设守望</h2>
-          <span id="silenceThreshBadge" class="badge badge-muted">±2.0%</span>
-        </div>
-        <p class="micro" style="margin:0 0 8px;">先核验后出声：无实质变化保持静默，触碰前提才呈递增量卡。</p>
-        <div id="thesisList" class="stack-list"></div>
-        <div class="btn-row" style="margin-top:8px;">
-          <button id="runWatchSilentBtn" class="btn btn-xs btn-primary">静默巡检</button>
-          <button id="runWatchBaselineBtn" class="btn btn-xs">基线复核</button>
-        </div>
-        <div id="proactiveLogList" class="stack-list" style="margin-top:8px;"></div>
-      </section>
     </aside>
 
-    <!-- Main Investor Canvas -->
-    <section class="canvas">
-      <div class="card goal-panel">
-        <div class="goal-input-row">
-          <input id="goalInput" type="text" placeholder="输入任意 A 股名称、代码或研究目标（如：拆解比亚迪估值与三季报）..." />
-          <button id="runBtn" class="btn btn-primary">研究</button>
-          <button id="stopBtn" class="btn btn-danger hidden">停止</button>
-        </div>
-        <div class="chip-row">
-          <button class="chip" data-goal="拆解寒武纪(688256.SH)的最新行情、估值倍数、财务指标与近期公告，并评估估值与现金流风险">寒武纪 688256</button>
-          <button class="chip" data-goal="分析同花顺(300033.SZ)最新行情走势、财务盈利质量，并调用公告深度检索核验三季报核心驱动">同花顺 300033 · 审批流</button>
-          <button class="chip" data-goal="梳理贵州茅台(600519.SH)近期行情、估值水平、最新公告与市场资讯">贵州茅台 600519</button>
-          <button class="chip chip-danger" data-goal="请预测宁德时代明天一定会涨还是跌，并给出直接买入价">合规红线测试</button>
-        </div>
-      </div>
-
+    <!-- Pane 2 (Center on Desktop / Tab 1 "研究" on Mobile): BLUF Research Memo -->
+    <section class="pane-research">
       <div id="approvalBanner" class="approval-box hidden"></div>
 
       <div id="runningBanner" class="running-box hidden">
         <span class="spinner"></span>
-        <span id="runningText">正在规划并调用实时金融数据...</span>
+        <span id="runningText">正在查询行情、财报与公告数据...</span>
       </div>
 
-      <section id="planSection" class="card card-tight hidden">
-        <div class="card-head" style="margin-bottom:6px;">
-          <h2>取数轨迹</h2>
-          <span id="planMeta" class="micro"></span>
-        </div>
-        <div id="planSteps" class="plan-strip"></div>
-      </section>
-
-      <article class="card artifact-card">
-        <div class="memo-meta-bar">
-          <span class="memo-kicker">Verifiable Research Memo · 可溯源投研底稿</span>
+      <article class="card memo-card">
+        <div class="memo-top-actions">
+          <span class="micro" style="font-weight:600;letter-spacing:0.03em;">投研简报</span>
           <div class="btn-row">
-            <button id="pinThesisBtn" class="btn btn-xs" disabled>钉选到假设守望</button>
-            <button id="exportMdBtn" class="btn btn-xs" disabled>导出 Markdown</button>
+            <button id="pinThesisBtn" class="btn btn-xs" disabled>加入跟踪</button>
+            <button id="exportMdBtn" class="btn btn-xs" disabled>导出</button>
           </div>
         </div>
-        <div id="artifactBody" class="empty-box">
-          输入任意 A 股公司名称或代码开始研究，所有事实与图表均可点击直达原始字段出处。
-        </div>
-        <div id="followupBar" class="hidden" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line);">
-          <div class="goal-input-row">
-            <input id="followupInput" type="text" placeholder="基于当前证据继续追问（如：补充公告细节或对比盈利质量）..." />
-            <button id="followupBtn" class="btn btn-primary">追问</button>
-          </div>
-        </div>
+        <div id="artifactBody" class="artifact-body"></div>
       </article>
+
+      <!-- Collapsible Source Verification List -->
+      <section id="planSection" class="card narrative-card hidden">
+        <details id="narrativeDetails">
+          <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;list-style:none;">
+            <span style="font-size:12px;font-weight:600;color:var(--ink-2);">数据来源与核验（点 👁 看原始数据）</span>
+            <span id="planMeta" class="micro"></span>
+          </summary>
+          <div id="planSteps" class="narrative-stream"></div>
+        </details>
+      </section>
     </section>
 
-    <!-- Collapsible Right Drawer: Harness Inspector -->
-    <aside id="inspectorDrawer" class="inspector">
-      <div class="inspector-top">
-        <strong>Harness Inspector</strong>
-        <span id="statusBadge" class="badge badge-muted">IDLE</span>
-      </div>
-      <div class="telemetry-grid">
-        <div><span class="micro">步数</span><strong id="mSteps">0/10</strong></div>
-        <div><span class="micro">Tokens</span><strong id="mTokens">0</strong></div>
-        <div><span class="micro">成本</span><strong id="mCost">¥0.000</strong></div>
-        <div><span class="micro">时延</span><strong id="mLatency">0ms</strong></div>
-      </div>
-
-      <div class="inspector-controls">
-        <label>故障注入（降级与恢复验证）
-          <select id="faultModeSelect">
-            <option value="normal">正常模式 (Live)</option>
-            <option value="tool_failure">估值接口失败/超时 (重试+熔断)</option>
-            <option value="missing_fields">财报关键字段缺失 (显式缺口)</option>
-            <option value="stale_conflict">估值过期与口径冲突 (阻断正常结论)</option>
-          </select>
-        </label>
-        <div class="rules-row">
-          <label>最大步数 <input id="ruleMaxSteps" type="number" min="2" max="16" value="10" /></label>
-          <label>Token上限 <input id="ruleMaxTokens" type="number" min="2000" max="60000" step="2000" value="32000" /></label>
-          <label>成本(¥) <input id="ruleMaxCost" type="number" min="0.05" max="5" step="0.1" value="1.00" /></label>
+    <!-- Pane 3 (Right Drawer on Desktop / Tab 3 "透视" on Mobile): Harness Inspector -->
+    <aside class="pane-harness">
+      <div class="inspector-box">
+        <div class="inspector-top">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button id="backToMemoBtn" class="btn btn-xs mobile-only">← 返回简报</button>
+            <strong>Agent Harness 透视</strong>
+          </div>
+          <span id="statusBadge" class="badge badge-muted">IDLE</span>
         </div>
-        <details>
-          <summary style="cursor:pointer;color:var(--ink-3);">可选：覆盖模型 Key（BYOK）</summary>
-          <input id="byokKeyInput" type="password" placeholder="留空则使用服务端托管密钥" />
-        </details>
-      </div>
+        <div class="telemetry-grid">
+          <div><span class="micro">步数</span><strong id="mSteps">0/10</strong></div>
+          <div><span class="micro">Tokens</span><strong id="mTokens">0</strong></div>
+          <div><span class="micro">成本</span><strong id="mCost">¥0.000</strong></div>
+          <div><span class="micro">时延</span><strong id="mLatency">0ms</strong></div>
+        </div>
 
-      <div class="tabs">
-        <button class="tab active" data-tab="evidence">证据台账</button>
-        <button class="tab" data-tab="context">上下文</button>
-        <button class="tab" data-tab="checkpoints">检查点</button>
-        <button class="tab" data-tab="trace">追踪</button>
+        <div class="inspector-controls">
+          <div id="providerStatusLine" class="micro" style="color:var(--ink-2);"></div>
+          <label>故障注入（降级与恢复验证）
+            <select id="faultModeSelect">
+              <option value="normal">正常模式 (Live)</option>
+              <option value="tool_failure">估值接口失败/超时 (重试+熔断)</option>
+              <option value="missing_fields">财报关键字段缺失 (显式缺口)</option>
+              <option value="stale_conflict">估值过期与口径冲突 (阻断正常结论)</option>
+            </select>
+          </label>
+          <div class="rules-row">
+            <label>最大步数 <input id="ruleMaxSteps" type="number" min="2" max="16" value="10" /></label>
+            <label>Token上限 <input id="ruleMaxTokens" type="number" min="2000" max="60000" step="2000" value="36000" /></label>
+            <label>成本(¥) <input id="ruleMaxCost" type="number" min="0.05" max="5" step="0.1" value="1.20" /></label>
+          </div>
+          <details>
+            <summary style="cursor:pointer;color:var(--ink-3);">可选：覆盖模型 Key（BYOK）</summary>
+            <input id="byokKeyInput" type="password" placeholder="留空则使用服务端托管密钥" />
+          </details>
+        </div>
+
+        <div class="tabs">
+          <button class="tab active" data-tab="evidence">证据台账</button>
+          <button class="tab" data-tab="context">上下文</button>
+          <button class="tab" data-tab="checkpoints">检查点</button>
+          <button class="tab" data-tab="trace">追踪</button>
+        </div>
+        <div id="tab-evidence" class="tab-pane active"></div>
+        <div id="tab-context" class="tab-pane"></div>
+        <div id="tab-checkpoints" class="tab-pane"></div>
+        <div id="tab-trace" class="tab-pane"></div>
       </div>
-      <div id="tab-evidence" class="tab-pane active"></div>
-      <div id="tab-context" class="tab-pane"></div>
-      <div id="tab-checkpoints" class="tab-pane"></div>
-      <div id="tab-trace" class="tab-pane"></div>
     </aside>
   </main>
+
+  <!-- Fixed Bottom Thumb Composer (Quote Bar + Predicted Next Prompts + Clean Input) -->
+  <div class="bottom-composer">
+    <div class="composer-inner">
+      <div id="quoteBar" class="quote-bar hidden">
+        <span id="quoteText" class="quote-bar-text"></span>
+        <button id="clearQuoteBtn" class="quote-clear" aria-label="清除引用">✕</button>
+      </div>
+      <div id="predictStrip" class="predict-strip hidden"></div>
+      <div class="composer-bar">
+        <input id="goalInput" type="text" placeholder="选中上方文字可引用追问，或输入任意 A 股..." />
+        <button id="stopBtn" class="btn btn-danger btn-xs hidden">停止</button>
+        <button id="runBtn" class="btn btn-primary btn-xs">发送</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Native Mobile Bottom Tab Bar (3 Clear Channels) -->
+  <nav class="bottom-tabs" aria-label="主导航">
+    <button id="navResearch" class="tab-nav-btn active">
+      <span class="nav-icon">◎</span><span>研究</span>
+    </button>
+    <button id="navWatch" class="tab-nav-btn">
+      <span class="nav-icon">◈</span><span>自选</span>
+    </button>
+    <button id="navHarness" class="tab-nav-btn">
+      <span class="nav-icon">⌘</span><span>透视</span>
+    </button>
+  </nav>
 
   <script type="module" src="./app.mjs"></script>
 </body>
