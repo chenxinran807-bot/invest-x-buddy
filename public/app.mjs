@@ -27,6 +27,10 @@ function escapeHtml(s) {
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+function fmtNumText(val) {
+  return String(val ?? '').replace(/^-/, '−');
+}
+
 function getByokKey() {
   return ($('byokKeyInput')?.value || '').trim();
 }
@@ -50,18 +54,30 @@ function startPolling(threadId) {
       state.activeThread = data.thread;
       if (data.threads) state.threads = data.threads;
       renderAll();
-      if (!isRunningStatus(data.thread?.status)) {
-        stopPolling();
-      }
+      if (!isRunningStatus(data.thread?.status)) stopPolling();
     } catch {
       stopPolling();
     }
   }, 900);
 }
 
+function setMobileView(view) {
+  const wb = $('workbench');
+  wb.classList.remove('mobile-show-rail', 'mobile-show-inspector');
+  $('mTabCanvas')?.classList.toggle('active', view === 'canvas');
+  $('mTabRail')?.classList.toggle('active', view === 'rail');
+  $('mTabInspector')?.classList.toggle('active', view === 'inspector');
+  if (view === 'rail') wb.classList.add('mobile-show-rail');
+  if (view === 'inspector') {
+    wb.classList.add('inspector-open', 'mobile-show-inspector');
+    $('toggleInspectorBtn').classList.add('active');
+  }
+}
+
 function openInspectorTab(tabName) {
   $('workbench').classList.add('inspector-open');
-  $('toggleInspectorBtn').textContent = 'Harness Inspector ▸';
+  $('toggleInspectorBtn').classList.add('active');
+  if (window.innerWidth <= 1120) setMobileView('inspector');
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
   document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === `tab-${tabName}`));
 }
@@ -96,6 +112,7 @@ async function loadThread(id) {
   state.activeThread = data.thread;
   if (data.threads) state.threads = data.threads;
   renderAll();
+  if (window.innerWidth <= 1120) setMobileView('canvas');
   if (isRunningStatus(state.activeThread?.status)) {
     startPolling(state.activeThread.id);
   }
@@ -119,39 +136,41 @@ function renderAll() {
 
 function renderProviders() {
   const p = state.health?.providers || {};
-  $('providerPills').innerHTML = `
-    <span class="pill ${p.fuyaoConfigured ? 'pill-live' : ''}">扶摇 API: ${p.fuyaoConfigured ? 'LIVE' : 'OFF'}</span>
-    <span class="pill ${p.ifindMcpConfigured ? 'pill-live' : ''}">iFinD MCP: ${p.ifindMcpConfigured ? 'LIVE' : 'OFF'}</span>
-    <span class="pill ${p.llmConfigured ? 'pill-live' : ''}">LLM: ${p.llmConfigured ? escapeHtml(p.llmModel) : 'OFF'}</span>
-  `;
+  const ready = p.fuyaoConfigured && p.ifindMcpConfigured && p.llmConfigured;
+  const box = $('liveSummary');
+  if (!box) return;
+  box.innerHTML = `<span class="live-dot ${ready ? '' : 'off'}"></span><span>${ready ? '扶摇 · iFinD · LLM 在线' : '部分数据源未配置'}</span>`;
+  box.title = `扶摇: ${p.fuyaoConfigured ? 'LIVE' : 'OFF'} | iFinD MCP: ${p.ifindMcpConfigured ? 'LIVE' : 'OFF'} | LLM: ${p.llmModel || 'OFF'}`;
 }
 
 function renderRunState() {
   const st = state.activeThread?.status || 'IDLE';
   const running = isRunningStatus(st);
+  const stoppable = ['PLANNING', 'EXECUTING', 'AWAITING_APPROVAL'].includes(st);
   $('runBtn').disabled = running;
-  $('stopBtn').disabled = !['PLANNING', 'EXECUTING', 'AWAITING_APPROVAL'].includes(st);
+  $('stopBtn').disabled = !stoppable;
+  $('stopBtn').classList.toggle('hidden', !stoppable);
   $('runningBanner').classList.toggle('hidden', !running);
   if (running) {
     const stepCount = state.activeThread?.telemetry?.steps || 0;
     const lastTrace = state.activeThread?.trace?.[state.activeThread.trace.length - 1]?.message || '正在规划并调用金融工具...';
-    $('runningText').textContent = `实时执行中（已完成 ${stepCount} 步工具调用）｜${lastTrace}`;
+    $('runningText').textContent = `执行中（已完成 ${stepCount} 步）· ${lastTrace}`;
   }
 }
 
 function renderThreads() {
   const box = $('threadList');
   if (!state.threads.length) {
-    box.innerHTML = '<div class="hint" style="padding:8px 0;">暂无研究线程</div>';
+    box.innerHTML = '<div class="micro" style="padding:6px 0;">暂无研究线程</div>';
     return;
   }
   box.innerHTML = state.threads.map(t => `
     <div class="item-box clickable ${state.activeThread?.id === t.id ? 'active' : ''}" data-tid="${t.id}">
-      <div style="display:flex;justify-content:space-between;gap:4px;">
-        <strong>${escapeHtml(t.title)}</strong>
+      <div style="display:flex;justify-content:space-between;gap:6px;align-items:flex-start;">
+        <strong style="font-weight:500;line-height:1.4;">${escapeHtml(t.title)}</strong>
         <span class="badge ${t.status === 'COMPLETED' ? 'badge-ok' : t.status === 'DEGRADED' || t.status === 'STOPPED' ? 'badge-err' : t.status === 'AWAITING_APPROVAL' ? 'badge-warn' : 'badge-run'}">${t.status}</span>
       </div>
-      <div class="hint">${t.evidenceCount} 证据 · ${t.checkpointCount} 检查点</div>
+      <div class="micro" style="margin-top:3px;">${t.evidenceCount} 证据 · ${t.checkpointCount} 检查点</div>
     </div>
   `).join('');
   box.querySelectorAll('[data-tid]').forEach(n => {
@@ -164,10 +183,10 @@ function renderMemory() {
   if (!mem) return;
   $('memoryView').innerHTML = `
     <div class="item-box">
-      <div class="hint"><strong>自选标的池</strong></div>
-      <div style="font-family:var(--mono);font-size:11px;margin-top:2px;">${escapeHtml((mem.watchlist || []).join(', ')) || '未配置'}</div>
-      <div class="hint" style="margin-top:5px;"><strong>偏好口径</strong></div>
-      <div style="font-size:11px;margin-top:2px;">${escapeHtml(mem.preferredCaliber || '')}</div>
+      <div class="micro">自选标的池</div>
+      <div style="font-family:var(--mono);font-size:11px;margin-top:2px;color:var(--ink);">${escapeHtml((mem.watchlist || []).join(' · ')) || '未配置'}</div>
+      <div class="micro" style="margin-top:6px;">偏好口径</div>
+      <div style="font-size:12px;margin-top:2px;color:var(--ink-2);">${escapeHtml(mem.preferredCaliber || '')}</div>
     </div>
   `;
 }
@@ -176,30 +195,30 @@ function renderThesisWatch() {
   const mem = state.memory;
   if (!mem) return;
   const thresh = mem.proactivePreferences?.silenceThresholdPct ?? 2.0;
-  $('silenceThreshBadge').textContent = `静默阈值 ±${thresh}%`;
+  $('silenceThreshBadge').textContent = `±${thresh}%`;
 
   const theses = mem.theses || [];
   $('thesisList').innerHTML = theses.map(th => `
     <div class="item-box">
-      <div><strong>${escapeHtml(th.name)} (${escapeHtml(th.thscode)})</strong></div>
-      ${th.assumptions.map(a => `<div class="hint">• ${escapeHtml(a)}</div>`).join('')}
-      ${th.baseline?.price != null ? `<div class="hint" style="margin-top:3px;">基线价 ¥${th.baseline.price} · PE ${th.baseline.pe_ttm ?? '--'}</div>` : ''}
+      <div style="font-weight:600;font-size:12px;">${escapeHtml(th.name)} <span class="micro" style="font-family:var(--mono);">${escapeHtml(th.thscode)}</span></div>
+      ${th.assumptions.map(a => `<div class="micro" style="margin-top:2px;color:var(--ink-2);">· ${escapeHtml(a)}</div>`).join('')}
+      ${th.baseline?.price != null ? `<div class="micro" style="margin-top:4px;">基线 ¥${th.baseline.price} · PE ${th.baseline.pe_ttm ?? '—'}</div>` : ''}
     </div>
-  `).join('') || '<div class="hint">暂无守望假设</div>';
+  `).join('') || '<div class="micro">暂无守望假设</div>';
 
-  $('proactiveLogList').innerHTML = (state.proactiveLog || []).slice(0, 5).map(item => `
+  $('proactiveLogList').innerHTML = (state.proactiveLog || []).slice(0, 4).map(item => `
     <div class="item-box ${item.status === 'SILENT' ? 'silent-card' : 'delta-card'}">
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong>${item.status === 'SILENT' ? '静默巡检' : 'Thesis Delta 成品卡'}</strong>
+        <strong style="font-size:11px;">${item.status === 'SILENT' ? '静默巡检' : 'Thesis Delta 增量卡'}</strong>
         <span class="badge ${item.status === 'SILENT' ? 'badge-muted' : 'badge-warn'}">${item.status}</span>
       </div>
-      <div style="margin-top:4px;font-size:11px;">${escapeHtml(item.summary)}</div>
-      ${(item.deltas || []).map(d => `<div style="margin-top:3px;font-size:11px;color:#92400E;">▸ ${escapeHtml(d.text)}</div>`).join('')}
+      <div class="micro" style="margin-top:4px;color:var(--ink-2);line-height:1.45;">${escapeHtml(item.summary)}</div>
+      ${(item.deltas || []).map(d => `<div class="micro" style="margin-top:4px;color:var(--warn-text);">• ${escapeHtml(d.text)}</div>`).join('')}
       <div class="btn-row" style="margin-top:6px;">
         <button class="btn btn-xs" data-fb-id="${item.id}" data-fb="helpful">有帮助</button>
-        <button class="btn btn-xs" data-fb-id="${item.id}" data-fb="too_noisy">太频繁(提高静默阈值)</button>
+        <button class="btn btn-xs" data-fb-id="${item.id}" data-fb="too_noisy">降频</button>
       </div>
-      ${item.userFeedback ? `<div class="hint" style="margin-top:3px;">已记录偏好反馈：${item.userFeedback === 'helpful' ? '有帮助' : '已调高静默阈值'}</div>` : ''}
+      ${item.userFeedback ? `<div class="micro" style="margin-top:3px;">已记录：${item.userFeedback === 'helpful' ? '有帮助' : '已调高静默阈值'}</div>` : ''}
     </div>
   `).join('');
 
@@ -226,14 +245,14 @@ function renderApproval() {
   }
   box.classList.remove('hidden');
   box.innerHTML = `
-    <div><strong>需要人工确认（权限门控）</strong></div>
-    <div>工具：<code>${escapeHtml(p.toolName)}</code> · 权限：<span class="badge badge-warn">${escapeHtml(p.permissionLabel)}</span> · 预估成本：<code>¥${p.estCostCny}</code></div>
-    <div class="hint">入参：<code>${escapeHtml(JSON.stringify(p.args))}</code></div>
-    <div class="hint">${escapeHtml(p.reason)}</div>
-    <div class="btn-row">
-      <button id="btnApprove" class="btn btn-primary">批准执行</button>
-      <button id="btnReject" class="btn btn-warn">拒绝并降级跳过</button>
-      <button id="btnAbort" class="btn btn-danger">终止任务</button>
+    <div class="approval-title">需要人工确认 · 权限门控</div>
+    <div style="font-size:12px;">调用 <code>${escapeHtml(p.toolName)}</code>（${escapeHtml(p.permissionLabel)}，预估成本 ¥${p.estCostCny}）</div>
+    <div class="micro">参数：<code>${escapeHtml(JSON.stringify(p.args))}</code></div>
+    <div class="micro">${escapeHtml(p.reason)}</div>
+    <div class="btn-row" style="margin-top:2px;">
+      <button id="btnApprove" class="btn btn-primary btn-xs">批准执行</button>
+      <button id="btnReject" class="btn btn-warn btn-xs">拒绝并降级跳过</button>
+      <button id="btnAbort" class="btn btn-danger btn-xs">终止任务</button>
     </div>
   `;
   $('btnApprove').onclick = () => sendApproval('approve');
@@ -250,16 +269,12 @@ function renderPlan() {
   }
   sec.classList.remove('hidden');
   const ok = plan.filter(s => s.status === 'completed').length;
-  $('planMeta').textContent = `共调用 ${plan.length} 步工具（成功 ${ok}）`;
+  $('planMeta').textContent = `${ok}/${plan.length} 步完成`;
   $('planSteps').innerHTML = plan.map((s, idx) => `
-    <div class="step-pill ${s.status}">
-      <div style="display:flex;justify-content:space-between;">
-        <strong>#${idx + 1} ${escapeHtml(s.provider)}</strong>
-        <span class="badge ${s.status === 'completed' ? 'badge-ok' : s.status === 'degraded' ? 'badge-err' : s.status === 'awaiting_approval' ? 'badge-warn' : 'badge-run'}">${s.status}</span>
-      </div>
-      <div style="font-family:var(--mono);margin-top:2px;">${escapeHtml(s.tool)} ${s.evidenceId ? `<button class="cite" data-cite="${s.evidenceId}">${s.evidenceId}</button>` : ''}</div>
-      ${s.note ? `<div style="color:#B91C1C;margin-top:2px;">${escapeHtml(s.note)}</div>` : ''}
-    </div>
+    <span class="step-pill ${s.status}" title="${escapeHtml(s.note || s.provider)}">
+      <span>${idx + 1}. ${escapeHtml(s.tool.replace(/^(fuyao|ifind)_/, ''))}</span>
+      ${s.evidenceId ? `<button class="cite" data-cite="${s.evidenceId}">${s.evidenceId}</button>` : ''}
+    </span>
   `).join('');
   sec.querySelectorAll('[data-cite]').forEach(b => { b.onclick = () => focusEvidence(b.dataset.cite); });
 }
@@ -267,42 +282,83 @@ function renderPlan() {
 function renderKlineChart(chart) {
   const bars = chart?.bars || [];
   if (!bars.length) return '';
-  const w = 640, h = 200, padL = 54, padR = 16, padT = 16, padB = 28;
+
+  const w = 680;
+  const priceTop = 18, priceBot = 164;
+  const volTop = 180, volBot = 224;
+  const padL = 54, padR = 58;
+
   const vals = bars.flatMap(b => [b.close, b.ma5]);
   const minV = Math.min(...vals) * 0.985;
   const maxV = Math.max(...vals) * 1.015;
   const span = maxV - minV || 1;
+  const maxVol = Math.max(...bars.map(b => Number(b.volume || 0)), 1);
+
   const xAt = i => padL + (i / Math.max(1, bars.length - 1)) * (w - padL - padR);
-  const yAt = v => padT + ((maxV - v) / span) * (h - padT - padB);
+  const yAt = v => priceTop + ((maxV - v) / span) * (priceBot - priceTop);
 
   const pts = bars.map((b, i) => `${xAt(i).toFixed(1)},${yAt(b.close).toFixed(1)}`).join(' ');
   const maPts = bars.map((b, i) => `${xAt(i).toFixed(1)},${yAt(b.ma5).toFixed(1)}`).join(' ');
+  const areaPts = `${xAt(0).toFixed(1)},${priceBot} ${pts} ${xAt(bars.length - 1).toFixed(1)},${priceBot}`;
+
   const ticks = [0, 0.5, 1].map(t => {
     const val = minV + span * (1 - t);
-    const y = padT + t * (h - padT - padB);
-    return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#E2E8F0" stroke-dasharray="3,3"/>
-            <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#64748B" font-family="monospace">${val.toFixed(1)}</text>`;
+    const y = priceTop + t * (priceBot - priceTop);
+    return `
+      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#ECEAE6" stroke-width="1"/>
+      <text x="${padL - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#73716B">${val.toFixed(1)}</text>
+    `;
   }).join('');
-  const step = Math.max(1, Math.floor(bars.length / 6));
+
+  const barW = Math.max(4, Math.min(14, ((w - padL - padR) / Math.max(bars.length, 1)) * 0.56));
+  const volBars = bars.map((b, i) => {
+    const vh = (Number(b.volume || 0) / maxVol) * (volBot - volTop);
+    const isUp = Number(b.close) >= Number(b.open ?? b.close);
+    const fill = isUp ? '#C0605A' : '#5A9470';
+    return `<rect x="${(xAt(i) - barW / 2).toFixed(1)}" y="${(volBot - vh).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1.5, vh).toFixed(1)}" fill="${fill}" opacity="0.55"/>`;
+  }).join('');
+
+  const step = Math.max(1, Math.floor(bars.length / 5));
   const xLabels = bars.map((b, i) => (i % step === 0 || i === bars.length - 1)
-    ? `<text x="${xAt(i).toFixed(1)}" y="${h - 8}" text-anchor="middle" font-size="10" fill="#64748B" font-family="monospace">${b.date}</text>` : ''
+    ? `<text x="${xAt(i).toFixed(1)}" y="242" text-anchor="middle" font-size="10.5" fill="#73716B">${b.date}</text>` : ''
   ).join('');
+
+  const last = bars[bars.length - 1];
+  const lx = xAt(bars.length - 1);
+  const ly = yAt(last.close);
 
   return `
     <div class="chart-wrap">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div class="chart-head">
         <div class="chart-title">${escapeHtml(chart.title)}</div>
-        <button class="cite" data-cite="${chart.evidenceId}">溯源 [${chart.evidenceId}]</button>
+        <div class="chart-unit">日线 · ${bars.length} 个交易日 · 前复权 · CNY <button class="cite" data-cite="${chart.evidenceId}">[${chart.evidenceId}]</button></div>
       </div>
-      <svg viewBox="0 0 ${w} ${h}" class="chart-svg">
+      <div class="chart-legend">
+        <span class="legend-item"><i class="legend-line" style="background:#1A1A19;"></i>前复权收盘价</span>
+        <span class="legend-item"><i class="legend-line" style="border-top:1.5px dashed #8A5A12;height:0;"></i>MA5 均线</span>
+        <span class="legend-item"><i class="legend-line" style="background:#C0605A;height:6px;width:8px;opacity:.6;"></i>成交量</span>
+      </div>
+      <svg viewBox="0 0 ${w} 250" class="chart-svg" role="img" aria-label="价格走势与成交量副图">
+        <defs>
+          <linearGradient id="quietArea" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#1A1A19" stop-opacity="0.08"/>
+            <stop offset="100%" stop-color="#1A1A19" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
         ${ticks}
-        <polyline points="${maPts}" fill="none" stroke="#D97706" stroke-width="1.6" stroke-dasharray="4,3"/>
-        <polyline points="${pts}" fill="none" stroke="#1D4ED8" stroke-width="2.2"/>
+        <polygon points="${areaPts}" fill="url(#quietArea)"/>
+        <polyline points="${maPts}" fill="none" stroke="#8A5A12" stroke-width="1.35" stroke-dasharray="4,3"/>
+        <polyline points="${pts}" fill="none" stroke="#1A1A19" stroke-width="1.9"/>
+        <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="3.2" fill="#0A7AFF"/>
+        <rect x="${(lx + 6).toFixed(1)}" y="${(ly - 9).toFixed(1)}" width="48" height="18" rx="4" fill="#0A7AFF"/>
+        <text x="${(lx + 30).toFixed(1)}" y="${(ly + 3.5).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="600" fill="#FFFFFF">${last.close.toFixed(1)}</text>
+        <line x1="${padL}" y1="${volBot}" x2="${w - padR}" y2="${volBot}" stroke="#ECEAE6" stroke-width="1"/>
+        ${volBars}
         ${xLabels}
       </svg>
       <div class="chart-footnote">
-        <div>数据来源：${escapeHtml(chart.source)}（证据 ${chart.evidenceId}）｜ 数据时点：${escapeHtml(chart.asOf)}</div>
-        <div>统计口径：${escapeHtml(chart.caliber)}（蓝线为前复权收盘价，橙虚线为 MA5）</div>
+        <div>来源：${escapeHtml(chart.source)}（证据 ${chart.evidenceId}）｜ 时点：${escapeHtml(chart.asOf)}</div>
+        <div>口径：${escapeHtml(chart.caliber)}（成交量柱按日内收盘与开盘关系着红/绿色，零基线）</div>
       </div>
     </div>
   `;
@@ -322,8 +378,8 @@ function renderArtifact() {
       box.innerHTML = `
         <div class="empty-box">
           <div>当前线程停留在检查点（状态：<strong>${escapeHtml(t.status)}</strong>），尚未完成最终合成。</div>
-          <div style="margin-top:10px;">
-            <button id="resumeCurrentBtn" class="btn btn-primary">按当前故障模式从此检查点继续执行</button>
+          <div style="margin-top:12px;">
+            <button id="resumeCurrentBtn" class="btn btn-primary">从此检查点继续执行</button>
           </div>
         </div>
       `;
@@ -331,58 +387,66 @@ function renderArtifact() {
       return;
     }
     box.innerHTML = t
-      ? '<div class="empty-box">正在实时执行或等待审批，完成后将在此渲染可验证研究产物...</div>'
-      : '<div class="empty-box">输入任意 A 股公司名称或代码，点击「启动研究」。系统将调用真实大模型与扶摇 / iFinD 金融工具完成可溯源分析。</div>';
+      ? '<div class="empty-box">正在实时取数或等待审批，完成后将在此生成可验证投研底稿...</div>'
+      : '<div class="empty-box">输入任意 A 股公司名称或代码开始研究，所有事实与图表均可点击直达原始字段出处。</div>';
     return;
   }
 
   const compHtml = rep.complianceNotice
-    ? `<div class="alert alert-compliance"><strong>合规边界拦截与改写：</strong>${escapeHtml(rep.complianceNotice)}</div>`
-    : `<div class="alert alert-compliance"><strong>合规提示：</strong>本结果严格区分事实、推断与不确定性，不提供任何确定性涨跌预测、收益承诺或直接买卖建议。</div>`;
+    ? `<div class="alert alert-compliance"><strong>合规改写：</strong>${escapeHtml(rep.complianceNotice)}</div>`
+    : '';
 
   const degHtml = rep.degraded
-    ? `<div class="alert alert-danger"><strong>数据异常 / 降级告警（禁止静默生成正常结论）：</strong><ul style="margin:4px 0 0 18px;padding:0;">${rep.degradationReasons.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul></div>`
+    ? `<div class="alert alert-danger"><strong>数据异常 / 降级提示（已阻止静默生成正常结论）：</strong><ul style="margin:4px 0 0 18px;padding:0;">${rep.degradationReasons.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul></div>`
     : '';
 
   const kpiHtml = rep.kpis?.length
-    ? `<div class="kpi-grid">${rep.kpis.map(k => `
-        <div class="kpi-card" data-cite="${k.evidenceId || ''}">
-          <div class="hint">${escapeHtml(k.label)} ${k.evidenceId ? `<span class="cite">${k.evidenceId}</span>` : ''}</div>
-          <div class="kpi-val">${escapeHtml(k.value)}</div>
-          <div class="hint">${escapeHtml(k.sub || '')}</div>
-        </div>
-      `).join('')}</div>`
+    ? `<div class="kpi-grid">${rep.kpis.slice(0, 8).map(k => {
+        const valStr = fmtNumText(k.value);
+        const cls = /^\+/.test(valStr) ? 'is-up' : /^−/.test(valStr) && /%|PCF/i.test(k.label + valStr) ? 'is-down' : '';
+        return `
+          <div class="kpi-card" data-cite="${k.evidenceId || ''}">
+            <div class="kpi-label"><span>${escapeHtml(k.label)}</span>${k.evidenceId ? `<span class="cite">${k.evidenceId}</span>` : ''}</div>
+            <div class="kpi-val ${cls}">${escapeHtml(valStr)}</div>
+            <div class="kpi-sub">${escapeHtml(fmtNumText(k.sub || ''))}</div>
+          </div>
+        `;
+      }).join('')}</div>`
     : '';
 
   const matrixHtml = (rep.bullPoints?.length || rep.bearPoints?.length)
     ? `<div class="matrix-grid">
-        <div class="matrix-col matrix-bull">
-          <h4>正面支撑事实（Supporting Evidence）</h4>
-          <ul>${(rep.bullPoints || []).map(p => `<li>${escapeHtml(p.text)}${(p.evidenceIds || []).map(id => `<button class="cite" data-cite="${id}">[${id}]</button>`).join('')}</li>`).join('') || '<li class="hint">暂无</li>'}</ul>
+        <div class="matrix-col">
+          <h4><span class="dot-bull"></span>正面支撑事实</h4>
+          <ul>${(rep.bullPoints || []).map(p => `<li>${escapeHtml(p.text)}${(p.evidenceIds || []).map(id => `<button class="cite" data-cite="${id}">[${id}]</button>`).join('')}</li>`).join('') || '<li class="micro">暂无</li>'}</ul>
         </div>
-        <div class="matrix-col matrix-bear">
-          <h4>反方与风险制约（Counter & Risk Evidence）</h4>
-          <ul>${(rep.bearPoints || []).map(p => `<li>${escapeHtml(p.text)}${(p.evidenceIds || []).map(id => `<button class="cite" data-cite="${id}">[${id}]</button>`).join('')}</li>`).join('') || '<li class="hint">暂无</li>'}</ul>
+        <div class="matrix-col">
+          <h4><span class="dot-bear"></span>反方与风险制约</h4>
+          <ul>${(rep.bearPoints || []).map(p => `<li>${escapeHtml(p.text)}${(p.evidenceIds || []).map(id => `<button class="cite" data-cite="${id}">[${id}]</button>`).join('')}</li>`).join('') || '<li class="micro">暂无</li>'}</ul>
         </div>
       </div>`
     : '';
 
   const claimsHtml = (rep.claims || []).map(c => {
-    const cls = c.kind === 'FACT' ? 'badge-ok' : c.kind === 'INFERENCE' ? 'badge-warn' : 'badge-uncertain';
-    const lbl = c.kind === 'FACT' ? '事实 FACT' : c.kind === 'INFERENCE' ? '推断 INFER' : '不确定性 UNCERTAIN';
+    const cls = c.kind === 'FACT' ? 'kind-fact' : c.kind === 'INFERENCE' ? 'kind-infer' : 'kind-uncertain';
+    const lbl = c.kind === 'FACT' ? '事实' : c.kind === 'INFERENCE' ? '推断' : '不确定';
     const cites = (c.evidenceIds || []).map(id => `<button class="cite" data-cite="${id}">[${id}]</button>`).join('');
-    return `<div class="claim-row"><span class="badge ${cls}" style="flex-shrink:0;">${lbl}</span><div>${escapeHtml(c.text)}${cites}</div></div>`;
+    return `<div class="claim-row"><span class="kind-tag ${cls}">${lbl}</span><div>${escapeHtml(c.text)}${cites}</div></div>`;
   }).join('');
 
   box.innerHTML = `
     ${compHtml}
     ${degHtml}
     <h3 class="report-headline">${escapeHtml(rep.headline)}</h3>
-    ${rep.summary ? `<p style="margin:0 0 8px;color:#334155;">${escapeHtml(rep.summary)}</p>` : ''}
+    ${rep.summary ? `<p class="report-summary">${escapeHtml(rep.summary)}</p>` : ''}
     ${kpiHtml}
     ${rep.chart ? renderKlineChart(rep.chart) : ''}
     ${matrixHtml}
-    <div style="margin-top:10px;">${claimsHtml}</div>
+    <div class="section-label">分项核验结论（点击角标查看原始字段与统计口径）</div>
+    <div>${claimsHtml}</div>
+    <div class="memo-footer-note">
+      免责与边界：本底稿严格区分事实、推断与不确定性，不构成确定性涨跌预测、收益承诺或任何买卖建议。
+    </div>
   `;
 
   box.querySelectorAll('[data-cite]').forEach(n => {
@@ -408,20 +472,20 @@ function renderInspectorHeader() {
 
 function renderEvidence() {
   const list = state.activeThread?.evidence || [];
-  const toolsHtml = `<details style="margin-top:10px;"><summary style="cursor:pointer;font-size:11px;color:#1D4ED8;font-weight:600;">查看已注册工具与四级权限表（${state.tools.length} 项）</summary>
+  const toolsHtml = `<details style="margin-top:10px;"><summary style="cursor:pointer;font-size:11px;color:var(--ink-2);font-weight:600;">已注册工具与四级权限表（${state.tools.length}）</summary>
     ${state.tools.map(t => `
       <div class="ev-card ${t.blocked ? 'bad' : ''}" style="margin-top:6px;">
-        <div style="display:flex;justify-content:space-between;">
+        <div style="display:flex;justify-content:space-between;gap:4px;">
           <code>${t.name}</code>
           <span class="badge ${t.blocked ? 'badge-err' : t.requiresApproval ? 'badge-warn' : 'badge-ok'}">${escapeHtml(t.permissionLabel)}</span>
         </div>
-        <div class="hint">${escapeHtml(t.provider)} · ${escapeHtml(t.description)}</div>
+        <div class="micro" style="margin-top:2px;">${escapeHtml(t.provider)} · ${escapeHtml(t.description)}</div>
       </div>
     `).join('')}
   </details>`;
 
   if (!list.length) {
-    $('tab-evidence').innerHTML = '<div class="hint">暂无证据记录</div>' + toolsHtml;
+    $('tab-evidence').innerHTML = '<div class="micro">暂无证据记录</div>' + toolsHtml;
     return;
   }
   $('tab-evidence').innerHTML = list.map(e => `
@@ -430,14 +494,14 @@ function renderEvidence() {
         <strong>[${e.id}] ${escapeHtml(e.tool)}</strong>
         <span class="badge ${e.quality === 'OK' ? 'badge-ok' : 'badge-err'}">${escapeHtml(e.quality)}</span>
       </div>
-      <div class="hint" style="margin:3px 0;">
+      <div class="micro" style="margin:4px 0;line-height:1.45;">
         来源：${escapeHtml(e.source)}<br/>
         时点：<code>${escapeHtml(e.asOf)}</code> · 单位：${escapeHtml(e.unit)}<br/>
         口径：${escapeHtml(e.caliber)}
       </div>
-      ${e.warnings?.length ? `<div style="color:#B91C1C;margin-bottom:4px;">⚠ ${escapeHtml(e.warnings.join('；'))}</div>` : ''}
+      ${e.warnings?.length ? `<div style="color:var(--err-text);margin-bottom:4px;">⚠ ${escapeHtml(e.warnings.join('；'))}</div>` : ''}
       <details>
-        <summary style="cursor:pointer;color:#1D4ED8;">原始字段 (Raw JSON)</summary>
+        <summary style="cursor:pointer;color:var(--accent);">查看原始字段 (Raw JSON)</summary>
         <pre class="raw-pre">${escapeHtml(JSON.stringify(e.raw, null, 2))}</pre>
       </details>
     </div>
@@ -447,7 +511,7 @@ function renderEvidence() {
 function renderContext() {
   const t = state.activeThread;
   if (!t) {
-    $('tab-context').innerHTML = '<div class="hint">运行后展示两级上下文治理统计</div>';
+    $('tab-context').innerHTML = '<div class="micro">运行后展示两级上下文治理统计</div>';
     return;
   }
   const m = t.contextMetrics || { usedTokens: 0, maxTokens: 10000, usageRatio: 0 };
@@ -455,12 +519,12 @@ function renderContext() {
   const cs = t.contextStats || {};
   $('tab-context').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;">
-      <strong>LLM 窗口占用：${m.usedTokens} / ${m.maxTokens} (${pct}%)</strong>
+      <strong style="font-size:12px;">窗口占用 ${m.usedTokens}/${m.maxTokens} (${pct}%)</strong>
       <button id="compactBtn" class="btn btn-xs">手动压缩</button>
     </div>
     <div class="meter"><div class="meter-bar" style="width:${pct}%"></div></div>
-    <div class="hint" style="margin-bottom:8px;">
-      L1 原始载荷清理：${cs.l1ClearedCount || 0} 次 · L2 历史折叠：${cs.compactionCount || 0} 次 · 累计释放：${cs.totalSavedTokens || 0} tokens
+    <div class="micro" style="margin-bottom:8px;">
+      L1 载荷清理 ${cs.l1ClearedCount || 0} 次 · L2 折叠 ${cs.compactionCount || 0} 次 · 释放 ${cs.totalSavedTokens || 0} tokens
     </div>
     ${(t.messagesPreview || []).map(msg => `
       <div class="ev-card">
@@ -468,7 +532,7 @@ function renderContext() {
           <strong>#${msg.index} ${msg.role} ${msg.toolName ? `(${msg.toolName})` : ''}</strong>
           <span class="badge ${msg.cleared ? 'badge-ok' : msg.compactedSummary ? 'badge-warn' : 'badge-muted'}">${msg.cleared ? 'L1 CLEARED' : msg.compactedSummary ? 'L2 SUMMARY' : 'ACTIVE'}</span>
         </div>
-        <div class="hint" style="margin-top:3px;word-break:break-all;">${escapeHtml(msg.preview)}</div>
+        <div class="micro" style="margin-top:3px;word-break:break-all;">${escapeHtml(msg.preview)}</div>
       </div>
     `).join('')}
   `;
@@ -482,14 +546,14 @@ function renderContext() {
 function renderCheckpoints() {
   const list = state.activeThread?.checkpoints || [];
   if (!list.length) {
-    $('tab-checkpoints').innerHTML = '<div class="hint">运行后自动保存服务端检查点</div>';
+    $('tab-checkpoints').innerHTML = '<div class="micro">运行后自动保存服务端检查点</div>';
     return;
   }
   $('tab-checkpoints').innerHTML = list.slice().reverse().map(c => `
     <div class="ev-card">
       <div><strong><code>${c.id}</code> ${escapeHtml(c.label)}</strong></div>
-      <div class="hint">${c.ts.slice(11, 19)} · ${c.evidence?.length || 0} 证据 · 状态 ${c.status}</div>
-      <div class="btn-row" style="margin-top:5px;">
+      <div class="micro">${c.ts.slice(11, 19)} · ${c.evidence?.length || 0} 证据 · ${c.status}</div>
+      <div class="btn-row" style="margin-top:6px;">
         <button class="btn btn-xs" data-ckpt-view="${c.id}">回滚查看</button>
         <button class="btn btn-xs btn-primary" data-ckpt-resume="${c.id}">回滚并续跑</button>
       </div>
@@ -506,20 +570,21 @@ function renderCheckpoints() {
 function renderTrace() {
   const list = state.activeThread?.trace || [];
   if (!list.length) {
-    $('tab-trace').innerHTML = '<div class="hint">暂无追踪日志</div>';
+    $('tab-trace').innerHTML = '<div class="micro">暂无追踪日志</div>';
     return;
   }
   $('tab-trace').innerHTML = list.slice().reverse().map(tr => `
-    <div style="padding:5px 0;border-bottom:1px dashed var(--border);font-size:11px;">
-      <strong style="color:var(--primary);font-family:var(--mono);">[${tr.type}]</strong>
-      <span class="hint">${tr.ts.slice(11, 19)}</span>
-      <div>${escapeHtml(tr.message)}</div>
+    <div style="padding:6px 0;border-bottom:1px solid var(--line);font-size:11px;">
+      <strong style="font-family:var(--mono);color:var(--ink);">[${tr.type}]</strong>
+      <span class="micro">${tr.ts.slice(11, 19)}</span>
+      <div style="color:var(--ink-2);margin-top:2px;">${escapeHtml(tr.message)}</div>
     </div>
   `).join('');
 }
 
 async function startResearch(goalText) {
   try {
+    if (window.innerWidth <= 1120) setMobileView('canvas');
     const res = await api('/api/threads', {
       method: 'POST',
       body: {
@@ -547,11 +612,7 @@ async function sendFollowUp(question) {
   try {
     const res = await api(`/api/threads/${encodeURIComponent(state.activeThread.id)}/followup`, {
       method: 'POST',
-      body: {
-        question,
-        faultMode: $('faultModeSelect').value,
-        apiKeyOverride: getByokKey()
-      }
+      body: { question, faultMode: $('faultModeSelect').value, apiKeyOverride: getByokKey() }
     });
     $('followupInput').value = '';
     state.activeThread = res.thread;
@@ -584,16 +645,12 @@ async function restoreCheckpointAction(ckptId, resume) {
   try {
     const res = await api(`/api/threads/${encodeURIComponent(state.activeThread.id)}/restore`, {
       method: 'POST',
-      body: {
-        ckptId,
-        resume,
-        faultMode: $('faultModeSelect').value,
-        apiKeyOverride: getByokKey()
-      }
+      body: { ckptId, resume, faultMode: $('faultModeSelect').value, apiKeyOverride: getByokKey() }
     });
     state.activeThread = res.thread;
     state.threads = res.threads;
     renderAll();
+    if (window.innerWidth <= 1120 && resume) setMobileView('canvas');
     if (isRunningStatus(res.thread.status)) startPolling(res.thread.id);
   } catch (e) {
     alert(`检查点恢复失败：${e.message}`);
@@ -602,9 +659,18 @@ async function restoreCheckpointAction(ckptId, resume) {
 
 // Event bindings
 $('toggleInspectorBtn').onclick = () => {
+  if (window.innerWidth <= 1120) {
+    const isInsp = $('workbench').classList.contains('mobile-show-inspector');
+    setMobileView(isInsp ? 'canvas' : 'inspector');
+    return;
+  }
   const open = $('workbench').classList.toggle('inspector-open');
-  $('toggleInspectorBtn').textContent = open ? 'Harness Inspector ▸' : 'Harness Inspector ◂';
+  $('toggleInspectorBtn').classList.toggle('active', open);
 };
+
+$('mTabCanvas').onclick = () => setMobileView('canvas');
+$('mTabRail').onclick = () => setMobileView('rail');
+$('mTabInspector').onclick = () => setMobileView('inspector');
 
 document.querySelectorAll('.tab').forEach(b => {
   b.onclick = () => openInspectorTab(b.dataset.tab);
@@ -623,10 +689,18 @@ $('runBtn').onclick = () => {
   startResearch(g);
 };
 
+$('goalInput').onkeydown = e => {
+  if (e.key === 'Enter') $('runBtn').click();
+};
+
 $('followupBtn').onclick = () => {
   const q = $('followupInput').value.trim();
   if (!q) return $('followupInput').focus();
   sendFollowUp(q);
+};
+
+$('followupInput').onkeydown = e => {
+  if (e.key === 'Enter') $('followupBtn').click();
 };
 
 $('stopBtn').onclick = async () => {
@@ -643,6 +717,7 @@ $('newThreadBtn').onclick = () => {
   state.activeThread = null;
   $('goalInput').value = '';
   renderAll();
+  if (window.innerWidth <= 1120) setMobileView('canvas');
   $('goalInput').focus();
 };
 
@@ -669,17 +744,12 @@ $('pinThesisBtn').onclick = async () => {
     : [`关注 ${rep.targetName} 的估值倍数与最新公告变化`];
   const res = await api('/api/memory/theses', {
     method: 'POST',
-    body: {
-      thscode: rep.targetThscode,
-      name: rep.targetName,
-      assumptions,
-      baseline: rep.baseline
-    }
+    body: { thscode: rep.targetThscode, name: rep.targetName, assumptions, baseline: rep.baseline }
   });
   state.memory = res.memory;
   renderMemory();
   renderThesisWatch();
-  alert(`已将 ${rep.targetName}(${rep.targetThscode}) 的核心研究前提钉选到「假设守望」`);
+  alert(`已将 ${rep.targetName}(${rep.targetThscode}) 钉选到假设守望`);
 };
 
 async function triggerWatch(mode) {
@@ -704,12 +774,12 @@ $('runWatchBaselineBtn').onclick = () => triggerWatch('baseline_refresh');
 $('exportMdBtn').onclick = () => {
   const rep = state.activeThread?.report;
   if (!rep) return;
-  if (!window.confirm('权限确认（WRITE_EXPORT）：确认将当前可验证研究报告导出为本地 Markdown 文件？')) return;
+  if (!window.confirm('权限确认（WRITE_EXPORT）：确认将当前可验证研报导出为本地 Markdown？')) return;
   const lines = [
     `# ${rep.headline}`,
     `生成时间：${rep.generatedAt}`,
-    rep.degraded ? `\n> ⚠ 降级告警：${rep.degradationReasons.join('；')}\n` : '',
-    '\n## 核心结论（事实 / 推断 / 不确定性）',
+    rep.degraded ? `\n> ⚠ 降级提示：${rep.degradationReasons.join('；')}\n` : '',
+    '\n## 分项核验结论',
     ...(rep.claims || []).map(c => `- **[${c.kind}]** ${c.text} ${(c.evidenceIds || []).map(id => `[${id}]`).join(' ')}`)
   ];
   const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
