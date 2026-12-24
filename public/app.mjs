@@ -238,6 +238,7 @@ const HUMAN_TOOL_LABELS = {
   fuyao_financial_indicators: '拆解最新定期报告盈利与现金流质量',
   fuyao_notice_list: '梳理近期交易所正式公告',
   subagent_peer_and_industry: '横向对比同业估值与行业景气度',
+  ifind_capital_flow: '查询近期主力资金流向与换手活跃度',
   ifind_search_trending_news: '检索近期行业热点与市场舆情',
   ifind_search_edb: '查阅宏观与行业景气指标',
   ifind_search_notice: '深度检索公司公告原文细节'
@@ -267,27 +268,38 @@ function renderRunState() {
 }
 
 function renderThreads() {
-  const box = $('threadList');
-  if (!box) return;
   const q = state.searchQuery.toLowerCase();
   const filtered = !q
     ? state.threads
     : state.threads.filter(t => `${t.title} ${t.goal}`.toLowerCase().includes(q));
 
-  if (!filtered.length) {
-    box.innerHTML = `<div class="micro" style="padding:4px 0;">${q ? '没有匹配的历史研究' : '暂无历史研究'}</div>`;
-    return;
-  }
-  box.innerHTML = filtered.map(t => `
-    <div class="item-box clickable ${state.activeThread?.id === t.id ? 'active' : ''}" data-tid="${t.id}">
-      <div class="item-meta-row" style="margin-bottom:2px;">
-        <strong style="font-weight:500;line-height:1.4;font-size:12.5px;">${escapeHtml(t.title)}</strong>
-        <span class="badge ${t.status === 'COMPLETED' ? 'badge-ok' : t.status === 'DEGRADED' || t.status === 'STOPPED' ? 'badge-err' : t.status === 'AWAITING_APPROVAL' ? 'badge-warn' : 'badge-run'}">${t.status === 'COMPLETED' ? '已完成' : t.status === 'AWAITING_APPROVAL' ? '待确认' : t.status === 'DEGRADED' ? '已降级' : t.status === 'STOPPED' ? '已停止' : '研究中'}</span>
+  const renderList = list => !list.length
+    ? `<div class="micro" style="padding:4px 0;">${q ? '没有匹配的历史研究' : '暂无历史研究'}</div>`
+    : list.map(t => `
+      <div class="item-box clickable ${state.activeThread?.id === t.id ? 'active' : ''}" data-tid="${t.id}">
+        <div class="item-meta-row" style="margin-bottom:2px;">
+          <strong style="font-weight:500;line-height:1.4;font-size:12.5px;">${escapeHtml(t.title)}</strong>
+          <span class="badge ${t.status === 'COMPLETED' ? 'badge-ok' : t.status === 'DEGRADED' || t.status === 'STOPPED' ? 'badge-err' : t.status === 'AWAITING_APPROVAL' ? 'badge-warn' : 'badge-run'}">${t.status === 'COMPLETED' ? '已完成' : t.status === 'AWAITING_APPROVAL' ? '待确认' : t.status === 'DEGRADED' ? '已降级' : t.status === 'STOPPED' ? '已停止' : '研究中'}</span>
+        </div>
+        <div class="micro">${t.evidenceCount} 条数据出处</div>
       </div>
-      <div class="micro">${t.evidenceCount} 条数据出处</div>
-    </div>
-  `).join('');
-  box.querySelectorAll('[data-tid]').forEach(n => { n.onclick = () => loadThread(n.dataset.tid); });
+    `).join('');
+
+  const box = $('threadList');
+  if (box) {
+    box.innerHTML = renderList(filtered);
+    box.querySelectorAll('[data-tid]').forEach(n => { n.onclick = () => loadThread(n.dataset.tid); });
+  }
+  const mBox = $('mobileHistoryList');
+  if (mBox) {
+    mBox.innerHTML = renderList(state.threads);
+    mBox.querySelectorAll('[data-tid]').forEach(n => {
+      n.onclick = () => {
+        $('historyDrawer').classList.add('hidden');
+        loadThread(n.dataset.tid);
+      };
+    });
+  }
 }
 
 function renderMemory() {
@@ -727,6 +739,55 @@ function renderArtifact() {
        </div>`
     : '';
 
+  const followupHtml = rep.followupAnswer
+    ? `<div class="followup-box">
+        <div class="followup-title">针对最新追问的直接结论（简报已同步更新）</div>
+        <div class="item-body-text" style="color:var(--ink);">${escapeHtml(rep.followupAnswer)}</div>
+      </div>`
+    : '';
+
+  const regimeHtml = rep.primaryRegime?.type
+    ? `<div class="regime-bar">
+        <span class="regime-badge">当前主导：${escapeHtml(rep.primaryRegime.type)}</span>
+        <div class="item-body-text" style="color:var(--ink);">${escapeHtml(rep.primaryRegime.reason || '')}</div>
+      </div>`
+    : '';
+
+  const tech = rep.technicals;
+  const techStripHtml = tech
+    ? `<div class="tech-strip">
+        <span class="tech-pill">${escapeHtml(tech.ma_alignment)}</span>
+        <span class="tech-pill">MA20 偏离 ${fmtNumText(tech.pct_vs_ma20 >= 0 ? `+${tech.pct_vs_ma20}%` : `${tech.pct_vs_ma20}%`)}</span>
+        <span class="tech-pill">量比 ${tech.vol_ratio_5_vs_20}</span>
+        <span class="tech-pill">RSI14 ${tech.rsi14}</span>
+        <span class="tech-pill">20日区间 ${tech.support_20d_low}–${tech.resistance_20d_high}</span>
+      </div>`
+    : '';
+
+  const dualAnalysisHtml = (rep.forwardScenario || rep.technicalView)
+    ? `<div class="dual-cards">
+        ${rep.forwardScenario ? `<div class="analysis-card">
+          <div class="item-meta-row" style="margin-bottom:2px;">
+            <div class="item-meta-left"><strong>远期基本面 · 情景测算</strong> ${kindTagHtml('INFERENCE')}</div>
+            <div class="item-meta-right">${citesHtml(rep.forwardScenario.evidenceIds)}</div>
+          </div>
+          <div class="analysis-row"><strong>核心因子：</strong>${escapeHtml(rep.forwardScenario.coreFactor || '')}</div>
+          <div class="analysis-row"><strong>定量情景：</strong>${escapeHtml(rep.forwardScenario.quantEstimate || '')}</div>
+          ${rep.forwardScenario.keyMilestones ? `<div class="analysis-row"><strong>验证节点：</strong>${escapeHtml(rep.forwardScenario.keyMilestones)}</div>` : ''}
+        </div>` : ''}
+        ${rep.technicalView ? `<div class="analysis-card">
+          <div class="item-meta-row" style="margin-bottom:2px;">
+            <div class="item-meta-left"><strong>技术面与资金结构</strong> <span class="badge badge-muted">${escapeHtml(rep.technicalView.trendStatus || '观察')}</span></div>
+            <div class="item-meta-right">${citesHtml(rep.technicalView.evidenceIds)}</div>
+          </div>
+          <div class="analysis-row"><strong>资金流向：</strong>${escapeHtml(rep.technicalView.capitalFlow || '')}</div>
+          <div class="analysis-row"><strong>延续强势：</strong>${escapeHtml(rep.technicalView.keepStrongCondition || '')}</div>
+          <div class="analysis-row"><strong>转弱警惕：</strong>${escapeHtml(rep.technicalView.turnWeakCondition || '')}</div>
+          ${techStripHtml}
+        </div>` : ''}
+      </div>`
+    : (techStripHtml ? `<div style="margin:8px 0 12px;">${techStripHtml}</div>` : '');
+
   // Adaptive block order: if peer comparison is primary, elevate peerTable right after drivers/risks & KPIs
   const hasPeers = Boolean(rep.peerTable?.rows?.length);
   const mainVisualBlocks = hasPeers
@@ -734,16 +795,19 @@ function renderArtifact() {
     : `${kpiHtml}${rep.chart ? renderKlineChart(rep.chart) : ''}${peerHtml}`;
 
   box.innerHTML = `
+    ${followupHtml}
     ${compHtml}
     ${degHtml}
     <h3 class="report-headline">${escapeHtml(rep.headline)}</h3>
+    ${regimeHtml}
     ${rep.summary ? `<p class="report-summary">${escapeHtml(rep.summary)}</p>` : ''}
     ${blufHtml}
+    ${dualAnalysisHtml}
     ${alphaHtml}
     ${mainVisualBlocks}
     ${logicHtml}
     ${timelineHtml}
-    <div class="memo-footer-note">风险提示：划选上方任意文字可自动引用追问；内容严格区分事实、推断与不确定性，不构成确定性涨跌预测、收益承诺或买卖建议。</div>
+    <div class="memo-footer-note">风险提示：划选上方任意文字可自动引用追问；远期情景测算与技术观察位仅为客观分析，不构成确定性涨跌预测、收益承诺或买卖建议。</div>
   `;
 
   box.querySelectorAll('[data-cite]').forEach(n => { n.onclick = () => focusEvidence(n.dataset.cite); });
@@ -844,6 +908,7 @@ function renderTrace() {
 async function startResearch(goalText) {
   try {
     if (window.innerWidth < 1024) setMobileTab('research');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
     const res = await api('/api/threads', {
       method: 'POST',
       body: {
@@ -871,6 +936,7 @@ async function sendFollowUp(question) {
   if (!state.activeThread) return startResearch(question);
   try {
     if (window.innerWidth < 1024) setMobileTab('research');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
     const res = await api(`/api/threads/${encodeURIComponent(state.activeThread.id)}/followup`, {
       method: 'POST',
       body: { question, faultMode: $('faultModeSelect').value, apiKeyOverride: getByokKey() }
@@ -923,6 +989,10 @@ $('navResearch').onclick = () => setMobileTab('research');
 $('navWatch').onclick = () => setMobileTab('watch');
 $('navHarness').onclick = () => setMobileTab('harness');
 $('backToMemoBtn').onclick = () => setMobileTab('research');
+
+$('openHistoryBtn').onclick = () => $('historyDrawer').classList.remove('hidden');
+$('closeHistoryBtn').onclick = () => $('historyDrawer').classList.add('hidden');
+$('historyDrawer').onclick = e => { if (e.target === $('historyDrawer')) $('historyDrawer').classList.add('hidden'); };
 
 $('segWatchBtn').onclick = () => setWatchSubTab('watch');
 $('segReviewBtn').onclick = () => setWatchSubTab('review');

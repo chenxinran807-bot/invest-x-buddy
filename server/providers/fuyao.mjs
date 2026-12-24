@@ -95,9 +95,9 @@ export async function getQuoteSnapshot(thscodes) {
   };
 }
 
-export async function getHistoricalKline(thscode, days = 45) {
+export async function getHistoricalKline(thscode, days = 55) {
   const end = Date.now();
-  const start = end - Math.min(Math.max(days, 15), 180) * 24 * 3600 * 1000;
+  const start = end - Math.min(Math.max(days, 25), 180) * 24 * 3600 * 1000;
   const body = await fuyaoGet('/api/a-share/prices/historical', {
     thscode,
     interval: '1d',
@@ -106,9 +106,12 @@ export async function getHistoricalKline(thscode, days = 45) {
     adjust: 'forward'
   });
   const items = body.data?.item || [];
-  const bars = items.slice(-30).map((b, idx, arr) => {
-    const win = arr.slice(Math.max(0, idx - 4), idx + 1);
-    const ma5 = win.reduce((s, x) => s + Number(x.close_price || 0), 0) / win.length;
+  const rawBars = items.slice(-35);
+  const bars = rawBars.map((b, idx, arr) => {
+    const avg = n => {
+      const win = arr.slice(Math.max(0, idx - (n - 1)), idx + 1);
+      return Number((win.reduce((s, x) => s + Number(x.close_price || 0), 0) / win.length).toFixed(2));
+    };
     const d = new Date(Number(b.date_ms));
     const date = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     return {
@@ -117,19 +120,70 @@ export async function getHistoricalKline(thscode, days = 45) {
       high: Number(b.high_price),
       low: Number(b.low_price),
       close: Number(b.close_price),
-      ma5: Number(ma5.toFixed(2)),
+      ma5: avg(5),
+      ma10: avg(10),
+      ma20: avg(20),
       volume: Number(b.volume || 0),
       turnover: Number(b.turnover || 0)
     };
   });
+
+  // Deterministic technical analysis indicators
+  let technicals = null;
+  if (bars.length >= 6) {
+    const last = bars[bars.length - 1];
+    const bar5 = bars[Math.max(0, bars.length - 6)];
+    const bar20 = bars[Math.max(0, bars.length - 21)];
+    const win20 = bars.slice(-20);
+    const high20 = Math.max(...win20.map(b => b.high));
+    const low20 = Math.min(...win20.map(b => b.low));
+    const pos20 = high20 > low20 ? Math.round(((last.close - low20) / (high20 - low20)) * 100) : 50;
+
+    const vol5 = bars.slice(-5).reduce((s, b) => s + b.volume, 0) / 5;
+    const vol20 = win20.reduce((s, b) => s + b.volume, 0) / win20.length;
+    const volRatio = vol20 > 0 ? Number((vol5 / vol20).toFixed(2)) : 1;
+
+    // 14-day RSI
+    const rsiBars = bars.slice(-15);
+    let gains = 0, losses = 0;
+    for (let i = 1; i < rsiBars.length; i++) {
+      const diff = rsiBars[i].close - rsiBars[i - 1].close;
+      if (diff > 0) gains += diff; else losses += Math.abs(diff);
+    }
+    const rs = losses === 0 ? 100 : gains / losses;
+    const rsi14 = Number((100 - 100 / (1 + rs)).toFixed(1));
+
+    const maAlignment = last.ma5 > last.ma10 && last.ma10 > last.ma20
+      ? '多头排列（MA5 > MA10 > MA20）'
+      : last.ma5 < last.ma10 && last.ma10 < last.ma20
+        ? '空头排列（MA5 < MA10 < MA20）'
+        : '均线震荡缠绕';
+
+    technicals = {
+      latest_close: last.close,
+      ma5: last.ma5,
+      ma10: last.ma10,
+      ma20: last.ma20,
+      ma_alignment: maAlignment,
+      pct_vs_ma20: last.ma20 ? Number((((last.close / last.ma20) - 1) * 100).toFixed(2)) : 0,
+      pct_chg_5d: bar5.close ? Number((((last.close / bar5.close) - 1) * 100).toFixed(2)) : 0,
+      pct_chg_20d: bar20.close ? Number((((last.close / bar20.close) - 1) * 100).toFixed(2)) : 0,
+      support_20d_low: Number(low20.toFixed(2)),
+      resistance_20d_high: Number(high20.toFixed(2)),
+      range_pos_20d_pct: pos20,
+      vol_ratio_5_vs_20: volRatio,
+      rsi14
+    };
+  }
+
   return {
     source: '扶摇金融数据 API',
     endpoint: '/api/a-share/prices/historical',
     requestId: body.request_id,
     asOf: formatTs(body.data?.timestamp),
     unit: 'CNY（前复权）',
-    caliber: `近 ${bars.length} 个交易日日线前复权收盘价及 5 日均线`,
-    raw: { thscode, adjust: 'forward', bar_count: bars.length, bars }
+    caliber: `近 ${bars.length} 个交易日日线前复权收盘价、MA5/MA10/MA20、量比与 RSI14`,
+    raw: { thscode, adjust: 'forward', bar_count: bars.length, technicals, bars: bars.slice(-25) }
   };
 }
 

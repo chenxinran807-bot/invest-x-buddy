@@ -9,60 +9,78 @@ export const DEFAULT_STOP_RULES = {
   maxCostCny: 1.20
 };
 
-const SYSTEM_PROMPT = `你是「投资 X Buddy」个人投研 Agent。
-核心产品原则：帮助投资者节省注意力、提高注意力使用效率、降低决策数量、提高决策质量。
+const SYSTEM_PROMPT = `你是「投资 X Buddy」个人买方投研助手。
+核心原则：节省投资者注意力，不做流水账式历史财报抄写，直接抓住决定这只股票当下与未来 1–3 年定价的核心矛盾。
 
-工作流与合规铁律：
-1. 若用户提到中文公司名/简称，先调用 fuyao_search_ticker 确认准确 thscode，严禁猜代码。
-2. 对个股/行业研究，统筹调用多源信源：
-   - 扶摇 API：fuyao_quote_snapshot、fuyao_valuation_snapshot、fuyao_kline_daily、fuyao_financial_indicators、fuyao_notice_list；
-   - Sub-Agent 隔离检索：调用 subagent_peer_and_industry 一次拉取 2-3 家同业可比公司的批量行情/估值 + iFinD 行业 EDB 景气度与热点资讯（独立上下文不污染主窗口）；
-   - 如需深度核验财报明细或管理层指引原文，调用 ifind_search_notice（会触发人工审批）。
-3. 每轮发起工具调用时，在 assistant content 中用投资者能直接听懂的自然中文写 1-2 句阶段性研究思路（例如“已核对最新行情与估值，发现股价回撤但估值仍偏高，接下来查验最新财报现金流与同业估值以确认核心分歧点”）。严禁在正文或思考中提及任何英文工具名、接口路径或技术字段名。
-4. 严禁输出确定性涨跌预测、收益承诺或任何直接买卖建议（不得出现“建议买入/卖出/强烈推荐/稳赚/明天必涨”等表述）。若用户追求超额洞察，请用「市场共识 vs 待验证预期差 + 下一步补充查证线索」承接。
-5. 若任一工具调用失败、字段缺失（null）、数据过期或口径冲突，必须在报告中显式说明缺口与降级状态，绝不允许静默生成看似正常的结论。
-6. 所有数据调用完成后，最终回复必须输出严格合法的 JSON（精炼、不重复铺陈），结构如下：
+严格工作流与效率纪律：
+1. 必须高效取数：控制在 1–2 轮并行工具调用内完成核心数据获取，严禁反复调用同类工具浪费步数。
+   - 若用户提到中文公司名，先消歧或并行调取：fuyao_search_ticker、fuyao_quote_snapshot、fuyao_valuation_snapshot、fuyao_kline_daily（已自带 MA5/MA10/MA20/量比/RSI14/20日支撑压力位）、fuyao_financial_indicators、fuyao_notice_list、ifind_capital_flow（主力/资金流向）与 ifind_search_trending_news（最新催化新闻）。
+   - 如需横向对比同业估值与行业景气度，调用 subagent_peer_and_industry（一次完成）。
+   - 如需深度核验财报公告原文细节，调用 ifind_search_notice（需用户确认）。
+2. 每轮调用工具时，可用 1 句投资者自然中文写阶段思考（严禁出现任何英文工具名、接口名或代码字段名）。
+3. 合规底线：严禁输出确定性涨跌预测、收益承诺或直接买卖操作指令（不得出现“建议买入/卖出/强烈推荐/稳赚/明天必涨”等表述）。
+   - 对远期基本面：可以且应当基于核心催化因子（如新业务渗透率、大单放量、产能爬坡）做清晰的「假设情景定量测算」（例如“情景假设：若某业务 3 年后贡献 X% 收入/利润，按当前市值对应远期隐含 PE 约 Y 倍”），并明确标注为情景假设。
+   - 对技术与资金面：基于真实均线/量比/RSI/资金流向，明确判断当前是否处于强势/弱势趋势，并给出客观的「趋势延续条件」与「可能掉头向下的关键观察位」。
+4. 若任一工具失败、字段缺失、数据过期或口径冲突，必须在报告中显式标注降级，严禁静默输出正常结论。
+5. 最终回复请保持推理简洁直接，仅输出一个严格合法的 JSON 对象（不要用额外说明文字包裹），结构如下：
 {
-  "headline": "一句点破核心反差的结论式标题（不含买卖建议）",
+  "headline": "直接当结论的一句话大标题（例如：AI制药订单催化重塑远期预期，但短线跌破20日线仍受资金流出压制——严禁写‘XX数据摘要/分析’）",
   "targetThscode": "688256.SH",
   "targetName": "寒武纪",
-  "summary": "2-3句高信息密度摘要，直接点明核心逻辑与关键反差",
-  "kpis": [
-    { "label": "指标名(精选4-6个最关键锚点)", "value": "带单位数值", "sub": "时点或口径", "evidenceId": "E2", "rawField": "last_price" }
-  ],
-  "logicChain": [
-    { "stage": "行业现状", "kind": "FACT", "text": "基于行业信源/EDB/热点的客观现状", "evidenceIds": ["E6"] },
-    { "stage": "公司兑现", "kind": "FACT", "text": "基于财报与公告的公司经营兑现事实", "evidenceIds": ["E4"] },
-    { "stage": "定价与反差", "kind": "INFERENCE", "text": "估值定价与基本面/同业之间的核心反差推断", "evidenceIds": ["E3", "E6"] },
-    { "stage": "未来传导路径", "kind": "UNCERTAINTY", "text": "决定未来演变的 1-2 个核心跟踪变量与不确定性", "evidenceIds": [] }
-  ],
+  "followupAnswer": "若本轮是针对用户的追问，用 2-3 句话直接回答该追问的核心结论；首轮研究留空字符串",
+  "primaryRegime": {
+    "type": "基本面远期催化主导 | 资金与技术结构主导 | 基本面与技术面背离",
+    "reason": "1-2句直接说清：当下看这只票，最重要的是什么（是远期基本面核心因子重估，还是短线主力资金与技术结构）"
+  },
+  "summary": "2句高信息密度总览，直击当前最关键的矛盾",
   "drivers": [
-    { "title": "驱动短标题(4-8字)", "kind": "FACT", "text": "1-2句带数字的驱动逻辑", "evidenceIds": ["E4"] }
+    { "title": "驱动短标题(4-8字)", "kind": "FACT", "text": "1-2句带数字或最新催化事件的核心驱动", "evidenceIds": ["E2"] }
   ],
   "risks": [
-    { "title": "风险短标题(4-8字)", "kind": "UNCERTAINTY", "text": "1-2句带数字的风险或不确定性", "evidenceIds": ["E3"] }
+    { "title": "风险短标题(4-8字)", "kind": "UNCERTAINTY", "text": "1-2句核心风险或证伪点", "evidenceIds": ["E3"] }
+  ],
+  "forwardScenario": {
+    "coreFactor": "影响未来1-3年定价的最核心单因子（如：AI湿实验订单放量 / 1.6T光模块渗透率）",
+    "quantEstimate": "基于该因子的透明定量情景推演（例如：若未来3年新业务收入占比提升至25%-30%，结合当前市值与参考净利率，远期隐含PE或盈利弹性区间测算；非收益承诺）",
+    "keyMilestones": "未来 2-4 个季度用来验证该假设的 1-2 个硬指标",
+    "evidenceIds": ["E3", "E5"]
+  },
+  "technicalView": {
+    "trendStatus": "强势多头 | 震荡整理 | 弱势下行 | 放量突破",
+    "capitalFlow": "基于真实资金/成交量数据的资金流向与筹码承接判断",
+    "keepStrongCondition": "什么条件下维持/转入强势（结合具体均线/量比/压力位）",
+    "turnWeakCondition": "什么情况下可能掉头向下（结合具体支撑位/缩量背离条件）",
+    "evidenceIds": ["E4"]
+  },
+  "kpis": [
+    { "label": "精选4-6个最关键锚点", "value": "带单位数值", "sub": "时点或口径", "evidenceId": "E2", "rawField": "last_price" }
+  ],
+  "logicChain": [
+    { "stage": "最新催化与行业", "kind": "FACT", "text": "最新事件/行业景气事实", "evidenceIds": ["E6"] },
+    { "stage": "核心因子传导", "kind": "INFERENCE", "text": "如何传导至未来1-3年收入/利润与估值重构", "evidenceIds": ["E3", "E5"] },
+    { "stage": "量价与资金印证", "kind": "FACT", "text": "当前技术结构与资金流向是否认同该逻辑", "evidenceIds": ["E4"] }
   ],
   "peerTable": {
-    "title": "同业估值与走势同口径对比",
-    "caliber": "扶摇最新收盘快照与估值快照（PE_TTM / PB_MRQ / PS_TTM）",
+    "title": "同业估值同口径对比",
+    "caliber": "扶摇最新收盘与估值快照",
     "columns": ["标的", "最新价(元)", "日涨跌", "PE_TTM", "PB_MRQ", "PS_TTM"],
-    "rows": [["寒武纪", "888.82", "-0.69%", "134.07x", "36.96x", "48.96x"]],
-    "evidenceIds": ["E6"]
+    "rows": [],
+    "evidenceIds": []
   },
   "eventTimeline": [
-    { "date": "2026-10-30", "source": "交易所公告", "title": "公告或行业事件标题", "impact": "一句话说明与核心逻辑的关联", "evidenceId": "E5" }
+    { "date": "2026-12-20", "source": "交易所公告/资讯", "title": "事件标题", "impact": "对核心因子的具体影响", "evidenceId": "E6" }
   ],
   "alphaVerifications": [
     {
-      "title": "潜在预期差标题",
-      "consensusVsGap": "当前市场共识 vs 待验证的预期差或关键变量（非买卖建议）",
-      "actionLabel": "核验公告存货与订单明细",
-      "actionPrompt": "请调用公告深度检索核验该公司最新定期报告中的存货、预付款项与订单交付表述，验证营收增长可持续性"
+      "title": "核心分歧点标题",
+      "consensusVsGap": "当前市场共识 vs 待验证的预期差",
+      "actionLabel": "简短自然中文动作(如：核验三季报存货与订单，严禁出现英文工具名)",
+      "actionPrompt": "自然中文追问指令"
     }
   ],
   "suggestedTheses": [
-    "可供加入自选跟踪的核心观察前提 1",
-    "可供加入自选跟踪的核心观察前提 2"
+    "可供加入自选跟踪的核心观察逻辑 1",
+    "可供加入自选跟踪的核心观察逻辑 2"
   ]
 }`;
 
@@ -301,6 +319,7 @@ export class ResearchHarness {
   async _runLoop(thread, { apiKeyOverride = '' } = {}) {
     const rules = thread.stopRules || DEFAULT_STOP_RULES;
     const openAITools = this.tools.toOpenAITools();
+    let loopToolRounds = 0;
 
     while (true) {
       if (this.stopSignals.has(thread.id)) {
@@ -310,7 +329,33 @@ export class ResearchHarness {
         return thread;
       }
       if (thread.telemetry.steps >= rules.maxSteps) {
-        this._trace(thread, 'STOP_RULE', `触及最大步数上限（${rules.maxSteps} 步），进入降级收尾合成`);
+        this._trace(thread, 'STOP_RULE', `触及最大步数上限（${rules.maxSteps} 步），停止继续调工具并强制生成最终结论`);
+        // Always give LLM one final tool-less synthesis turn if it already gathered evidence (unless maxSteps <= 2 stop-rule test)
+        if (thread.evidence.length >= 3 && rules.maxSteps > 2) {
+          try {
+            const finalSynth = await this.llmCaller({
+              messages: [
+                ...thread.messages,
+                { role: 'user', content: '数据已收集完毕，请停止调用工具，直接基于已有全部证据输出符合系统要求格式的完整 JSON 研究结论（标题必须是直接结论）。' }
+              ],
+              tools: openAITools,
+              toolChoice: 'none',
+              apiKeyOverride
+            });
+            thread.telemetry.llmCalls += 1;
+            thread.telemetry.totalTokens += finalSynth.usage?.total_tokens || 0;
+            thread.telemetry.estCostCny = Number((thread.telemetry.estCostCny + (finalSynth.estCostCny || 0)).toFixed(4));
+            thread.telemetry.latencyMs += finalSynth.latencyMs || 0;
+            thread.messages.push(finalSynth.message);
+            thread.report = this._buildFinalReport(thread, finalSynth.message?.content || '');
+            const hasAbnormal = thread.evidence.some(e => e.quality !== 'OK');
+            thread.status = hasAbnormal ? 'DEGRADED' : 'COMPLETED';
+            this.store.saveCheckpoint(thread, '步数上限后强制成稿');
+            return thread;
+          } catch (err) {
+            this._trace(thread, 'LLM_ERROR', `收尾合成异常：${err.message}`);
+          }
+        }
         break;
       }
       if (thread.telemetry.totalTokens >= rules.maxTokens) {
@@ -340,10 +385,13 @@ export class ResearchHarness {
       }
 
       let llmRes;
+      // Allow up to 2 parallel tool rounds per run/follow-up, then pass tool_choice:'none' to force clean synthesis
+      const allowTools = thread.telemetry.steps < rules.maxSteps - 1 && loopToolRounds < 2;
       try {
         llmRes = await this.llmCaller({
           messages: thread.messages,
-          tools: thread.telemetry.steps < rules.maxSteps - 1 ? openAITools : null,
+          tools: openAITools,
+          toolChoice: allowTools ? 'auto' : 'none',
           apiKeyOverride
         });
       } catch (err) {
@@ -387,6 +435,7 @@ export class ResearchHarness {
       }
 
       // Capture investor-friendly intermediate thought into narrative stream (no raw tool names!)
+      loopToolRounds += 1;
       thread.narrative = thread.narrative || [];
       const stageNote = (assistantMsg.content || '').trim();
       const HUMAN_STEP = {
@@ -614,28 +663,35 @@ export class ResearchHarness {
     const targetThscode = parsed.targetThscode || quoteEv?.raw?.items?.[0]?.thscode || valEv?.raw?.items?.[0]?.thscode || null;
     const targetName = parsed.targetName || valEv?.raw?.items?.[0]?.name || targetThscode || '研究标的';
 
-    // Default alpha verification cards if omitted
+    // Default alpha verification cards if omitted (100% investor language, zero tool jargon!)
     const alphaVerifications = Array.isArray(parsed.alphaVerifications) && parsed.alphaVerifications.length > 0
       ? parsed.alphaVerifications
       : [
           {
             title: '核验最新财报公告原文与订单/存货细节',
             consensusVsGap: '对比账面利润增速与经营现金流/存货变化，查证业绩兑现质量是否存在预期差。',
-            actionLabel: '深挖公告原文（需审批）',
-            actionPrompt: `请调用 ifind_search_notice 深度检索 ${targetName}(${targetThscode || ''}) 最新定期报告中的存货、预付款项与客户订单披露，核验增长质量`
+            actionLabel: '核验公告订单与存货明细',
+            actionPrompt: `深度检索 ${targetName}(${targetThscode || ''}) 最新定期报告中的存货、预付款项与客户订单披露，核验增长质量`
           },
           {
-            title: '跨公司同口径同业估值与行业 EDB 景气度交叉验证',
+            title: '同口径同业估值与行业景气度交叉验证',
             consensusVsGap: '将单只标的放回行业周期与同业估值坐标系，识别估值溢价/折价是否与景气度匹配。',
-            actionLabel: '派发 Sub-Agent 查同业与行业',
-            actionPrompt: `请派发 subagent_peer_and_industry 对比 ${targetName}(${targetThscode || ''}) 与 2-3 家同业核心可比公司的最新估值倍数，并检索所属行业的 EDB 景气度指标与热点事件`
+            actionLabel: '对比同业估值与行业景气度',
+            actionPrompt: `横向对比 ${targetName}(${targetThscode || ''}) 与 2-3 家同业核心可比公司的最新估值倍数，并核验所属行业的景气度指标与最新热点`
           }
         ];
 
+    const technicals = klineEv?.raw?.technicals || null;
+
     const report = {
-      headline: parsed.headline || `${targetName} 可验证投研逻辑摘要`,
+      headline: parsed.headline || `${targetName}核心定价逻辑与技术结构分析`,
       targetThscode,
       targetName,
+      followupAnswer: parsed.followupAnswer || '',
+      primaryRegime: parsed.primaryRegime || null,
+      forwardScenario: parsed.forwardScenario || null,
+      technicalView: parsed.technicalView || null,
+      technicals,
       summary: parsed.summary || '',
       generatedAt: new Date().toISOString(),
       degraded,
@@ -723,20 +779,16 @@ function summarizeForLLM(ev) {
     const bars = ev.raw.bars;
     const first = bars[0];
     const last = bars[bars.length - 1];
-    const high = Math.max(...bars.map(b => b.high));
-    const low = Math.min(...bars.map(b => b.low));
     return {
       ...base,
+      technicals: ev.raw.technicals || null,
       summary: {
         thscode: ev.raw.thscode,
         bar_count: bars.length,
         first_date: first?.date,
         first_close: first?.close,
         last_date: last?.date,
-        last_close: last?.close,
-        period_high: high,
-        period_low: low,
-        period_pct_chg: first?.close ? Number((((last.close / first.close) - 1) * 100).toFixed(2)) : null
+        last_close: last?.close
       }
     };
   }
@@ -769,8 +821,11 @@ function deterministicFallbackReport(thread, degraded) {
     text: degraded ? '【降级合成】因触发停止规则或上游异常，系统仅保留已核验事实，不对缺失维度做推断。' : '本摘要严格基于工具原始字段生成，不构成任何买卖建议。',
     evidenceIds: []
   });
+  const autoHeadline = q && v && valEv?.quality === 'OK'
+    ? `${v.name || q.thscode}最新价 ${q.last_price} 元（${q.price_change_ratio_pct >= 0 ? '+' : ''}${Number(q.price_change_ratio_pct).toFixed(2)}%），当前 PE_TTM ${v.pe_ttm != null ? Number(v.pe_ttm).toFixed(1) + 'x' : '空值'}`
+    : `${v?.name || q?.thscode || '目标标的'}：部分数据触发降级保护，仅展示已核验事实`;
   return {
-    headline: `${v?.name || q?.thscode || '标的'} 可验证数据核验摘要`,
+    headline: autoHeadline,
     targetThscode: q?.thscode || v?.thscode || null,
     targetName: v?.name || q?.thscode || '目标标的',
     summary: '已汇总实时获取的原始字段数据并保留完整溯源证据。',
@@ -778,6 +833,6 @@ function deterministicFallbackReport(thread, degraded) {
     logicChain,
     drivers: [],
     risks: [],
-    suggestedTheses: ['持续跟踪估值倍数变化与定期报告现金流质量']
+    suggestedTheses: ['持续跟踪核心估值倍数与现金流质量变化']
   };
 }

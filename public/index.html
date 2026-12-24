@@ -10,7 +10,8 @@
   <!-- Ultra-Clean Native App Header -->
   <header class="app-header">
     <div class="header-left">
-      <span style="font-weight:700;font-size:14px;letter-spacing:-0.01em;">X Buddy</span>
+      <button id="openHistoryBtn" class="icon-btn mobile-only" aria-label="历史会话">☰ 历史</button>
+      <span class="desktop-only" style="font-weight:700;font-size:14px;letter-spacing:-0.01em;">X Buddy</span>
     </div>
     <div class="header-center">
       <div id="headerTarget" class="header-title">投资 X Buddy</div>
@@ -21,6 +22,17 @@
       <button id="toggleInspectorBtn" class="icon-btn desktop-only">透视</button>
     </div>
   </header>
+
+  <!-- Mobile Slide-Over History Drawer -->
+  <div id="historyDrawer" class="drawer-backdrop hidden">
+    <div class="drawer-panel">
+      <div class="card-head" style="margin-bottom:4px;">
+        <h2>历史研究会话</h2>
+        <button id="closeHistoryBtn" class="btn btn-xs">关闭</button>
+      </div>
+      <div id="mobileHistoryList" class="stack-list"></div>
+    </div>
+  </div>
 
   <!-- App Shell: Desktop 2/3-col, Mobile 3-Tab Native App -->
   <main id="appShell" class="app-shell" data-mobile-tab="research">

@@ -160,6 +160,21 @@ export class LiveToolRegistry {
         handler: async (args, faultMode) => runPeerAndIndustrySubagent({ ...args, faultMode })
       },
       {
+        name: 'ifind_capital_flow',
+        provider: 'iFinD MCP',
+        permission: 'READ_STANDARD',
+        estCostCny: 0.005,
+        description: '通过同花顺 iFinD MCP 查询标的近期主力资金流向、大单净流入、北向持股或融资融券与换手活跃度等技术资金面指标。',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: '资金面查询问句，如 药明康德 近5日主力资金净流入 换手率 融资余额' }
+          },
+          required: ['query']
+        },
+        handler: async ({ query }) => ifind.callIfindTool('get_security_indicators', { market: 'A股', query })
+      },
+      {
         name: 'ifind_search_trending_news',
         provider: 'iFinD MCP',
         permission: 'READ_STANDARD',
