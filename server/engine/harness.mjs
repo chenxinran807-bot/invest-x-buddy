@@ -317,11 +317,15 @@ export class ResearchHarness {
       this._trace(thread, 'COMPLIANCE_GUARD', `线程追问触发合规改写：${compliance.notice}`);
     }
 
-    // Per-round follow-up budget: never lock long sessions at lifetime 20 steps
+    // Per-round follow-up budget: never lock long sessions at initial lifetime maxSteps / maxTokens / maxCostCny!
     const roundStartSteps = thread.telemetry.steps;
+    const roundStartTokens = thread.telemetry.totalTokens || 0;
+    const roundStartCost = thread.telemetry.estCostCny || 0;
     thread.stopRules = {
       ...(thread.stopRules || DEFAULT_STOP_RULES),
-      maxSteps: Math.max((thread.stopRules?.maxSteps || 14), roundStartSteps + 6)
+      maxSteps: Math.max((thread.stopRules?.maxSteps || 14), roundStartSteps + 6),
+      maxTokens: Math.max((thread.stopRules?.maxTokens || 48000), roundStartTokens + 36000),
+      maxCostCny: Number(Math.max((thread.stopRules?.maxCostCny || 1.5), roundStartCost + 0.8).toFixed(2))
     };
 
     thread.narrative = thread.narrative || [];

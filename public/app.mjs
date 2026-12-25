@@ -647,8 +647,18 @@ function renderApproval() {
 
 function renderPlan() {
   const det = $('cotBlock');
-  if (!det) return;
+  const echo = $('userGoalEcho');
   const t = state.activeThread;
+  if (echo) {
+    if (t?.goal) {
+      echo.classList.remove('hidden');
+      echo.textContent = t.goal;
+    } else {
+      echo.classList.add('hidden');
+      echo.textContent = '';
+    }
+  }
+  if (!det) return;
   const narrative = t?.narrative || [];
   const plan = t?.plan || [];
   const running = isRunningStatus(t?.status);
@@ -1503,6 +1513,7 @@ async function startResearch(goalText) {
       }
     });
     $('goalInput').value = '';
+    autoResizeComposer();
     state.activeThread = res.thread;
     state.threads = res.threads;
     renderAll();
@@ -1523,6 +1534,7 @@ async function sendFollowUp(question) {
       body: { question, faultMode: $('faultModeSelect').value }
     });
     $('goalInput').value = '';
+    autoResizeComposer();
     state.activeThread = res.thread;
     state.threads = res.threads;
     renderAll();
@@ -1616,6 +1628,8 @@ function toggleVoiceInput() {
       }
       if (finalChunk) voiceBaseText = `${voiceBaseText}${voiceBaseText ? ' ' : ''}${finalChunk}`.trim();
       $('goalInput').value = `${voiceBaseText}${interim ? (voiceBaseText ? ' ' : '') + interim : ''}`.trim();
+      autoResizeComposer();
+      renderRunState();
       if (interim) $('voiceStatusText').textContent = `识别中：「${interim}」`;
     };
     speechRec.onerror = ev => {
@@ -1713,8 +1727,25 @@ $('runBtn').onclick = () => {
     startResearch(fullPrompt);
   }
 };
-$('goalInput').oninput = () => renderRunState();
-$('goalInput').onkeydown = e => { if (e.key === 'Enter') $('runBtn').click(); };
+function autoResizeComposer() {
+  const el = $('goalInput');
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = `${Math.min(96, Math.max(34, el.scrollHeight))}px`;
+}
+
+$('goalInput').oninput = () => {
+  autoResizeComposer();
+  renderRunState();
+};
+// Never misfire on Chinese IME composition or accidental Enter! Enter inserts newline; click ↑ or Cmd/Ctrl+Enter sends.
+$('goalInput').onkeydown = e => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    $('runBtn').click();
+  }
+};
 
 $('clearQuoteBtn').onclick = () => {
   state.quotedText = '';

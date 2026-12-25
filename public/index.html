@@ -116,6 +116,9 @@
           </div>
         </div>
 
+        <!-- User Prompt Echo (Always visible right above CoT) -->
+        <div id="userGoalEcho" class="user-goal-echo hidden"></div>
+
         <!-- Inline Lightweight Thinking / CoT Accordion (Expanded while streaming, auto-collapsed when done) -->
         <details id="cotBlock" class="cot-block hidden">
           <summary class="cot-summary">
@@ -204,7 +207,7 @@
       <div id="predictStrip" class="predict-strip hidden"></div>
       <div class="composer-bar">
         <button id="speedModeBtn" class="speed-toggle" type="button" title="切换快速研判 / 深度研报">快研</button>
-        <input id="goalInput" type="text" placeholder="语音或输入任意 A 股公司、代码或问题..." />
+        <textarea id="goalInput" rows="1" placeholder="输入任意 A 股、两只对比或投资问题..."></textarea>
         <button id="voiceBtn" class="mic-btn" type="button" aria-label="语音输入" title="点击语音输入">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
         </button>
