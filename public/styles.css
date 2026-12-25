@@ -277,11 +277,11 @@ html, body {
 
 /* ChatGPT-Style 2-Row Clean Composer Card */
 .composer-box {
-  display: flex; flex-direction: column; gap: 6px;
+  display: flex; flex-direction: column; gap: 8px;
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: 18px;
-  padding: 10px 10px 8px 14px;
+  padding: 12px 12px 9px 14px;
   box-shadow: 0 2px 12px rgba(30, 32, 37, 0.05);
   transition: border-color 0.15s, box-shadow 0.15s;
 }
