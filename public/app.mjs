@@ -940,6 +940,7 @@ function renderArtifact() {
   }
 
   if (!rep) {
+    $('mobileOpenInspectorWrap')?.classList.add('hidden');
     if (t && !isRunningStatus(t.status) && !t.pendingApproval && t.checkpoints?.length) {
       const latestCkpt = t.checkpoints[t.checkpoints.length - 1].id;
       box.innerHTML = `<div class="empty-box">
@@ -955,20 +956,13 @@ function renderArtifact() {
     }
     box.innerHTML = `
       <div class="empty-box">
-        <div style="font-size:17px;font-weight:600;color:var(--ink);margin-bottom:6px;font-family:var(--serif);">今天想看穿哪家公司的定价逻辑？</div>
-        <div class="micro" style="line-height:1.65;">说出或输入任意 A 股名称、代码或两只股票对比。我会实时拆解商业模式、倒推当前股价提前算了多少未来预期、扫雷财报水分，并结合近 1 年走势与主力资金给出可核验的买方简报。</div>
-        <div class="welcome-chips">
-          <button class="chip" data-sample="分析昭衍新药(603127.SH)扣非主业与生物资产剪刀差、当前市值已计价预期与资金走势">昭衍新药 · 扣非与猴价重估</button>
-          <button class="chip" data-sample="对比贵州茅台和五粮液的估值、盈利质量、现金流与主力资金结构">茅台 vs 五粮液 · 双股对比</button>
-          <button class="chip" data-sample="分析寒武纪(688256.SH)远期盈利兑现、同业估值对比与主力资金结构">寒武纪 · 算力远期预期差</button>
-        </div>
+        <div style="font-size:17px;font-weight:700;color:var(--ink);margin-bottom:6px;">今天想看穿哪家公司的定价逻辑？</div>
+        <div class="micro" style="line-height:1.7;">说出或输入任意 A 股名称、两只股票对比，或直接用自然语言条件选股。我会动态规划所需数据，讲清市场正在交易的故事、倒推当前股价提前算了多少预期，并用财报与资金为你排雷验证。</div>
       </div>
     `;
-    box.querySelectorAll('[data-sample]').forEach(btn => {
-      btn.onclick = () => startResearch(btn.dataset.sample);
-    });
     return;
   }
+  $('mobileOpenInspectorWrap')?.classList.remove('hidden');
 
   const kindTagHtml = kind => {
     const cls = kind === 'FACT' ? 'kind-fact' : kind === 'INFERENCE' ? 'kind-infer' : 'kind-uncertain';
