@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 
-import { FileStore } from '../server/engine/store.mjs';
+import { FileStore, GlobalQuotaStore, TenantStoreManager } from '../server/engine/store.mjs';
+import { AuthManager } from '../server/engine/auth.mjs';
 import { ResearchHarness } from '../server/engine/harness.mjs';
 import { evaluateGoalCompliance, auditReportCompliance } from '../server/engine/compliance.mjs';
 import { LiveToolRegistry } from '../server/engine/toolRegistry.mjs';
@@ -510,5 +511,65 @@ test('15. 托管累计预算硬封顶（¥10）：未满放行，达上限自动
     assert.equal(q.remainingCostCny, 0);
   } finally {
     cleanup();
+  }
+});
+
+test('16. 账户安全：scrypt 加盐注册/登录、防重名、防错密码、HMAC 会话防篡改与游客会话', () => {
+  const tmpDir = path.join(os.tmpdir(), `ixb-auth-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  try {
+    const auth = new AuthManager(tmpDir);
+    const u = auth.register({ username: 'alice_invest', password: 'secret_password_123' });
+    assert.equal(u.isGuest, false);
+    assert.match(u.id, /^u_[a-f0-9]{12}$/);
+
+    // Duplicate registration must fail
+    assert.throws(() => auth.register({ username: 'Alice_Invest', password: 'another_password' }), /已被注册/);
+    // Wrong password must fail
+    assert.throws(() => auth.login({ username: 'alice_invest', password: 'wrong_password' }), /错误/);
+    // Valid login succeeds
+    const logged = auth.login({ username: 'alice_invest', password: 'secret_password_123' });
+    assert.equal(logged.id, u.id);
+
+    // Signed session verification & tamper rejection
+    const token = auth.signSession(logged);
+    const verified = auth.verifySession(token);
+    assert.equal(verified?.id, u.id);
+    assert.equal(auth.verifySession(`${token}tampered`), null, '篡改签名必须被拒绝');
+
+    // Guest session creation
+    const guest = auth.createGuest();
+    assert.equal(guest.isGuest, true);
+    assert.match(guest.id, /^g_[a-f0-9]{12}$/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('17. 多租户物理隔离 + 全局 ¥10 托管预算跨账号共享封顶（换号无法绕过）', () => {
+  const tmpDir = path.join(os.tmpdir(), `ixb-tenant-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  try {
+    const quota = new GlobalQuotaStore(path.join(tmpDir, 'global_quota.json'));
+    const mgr = new TenantStoreManager({ dataDir: tmpDir, quotaStore: quota });
+
+    const sA = mgr.getStore('u_111111111111');
+    const sB = mgr.getStore('g_222222222222');
+
+    // Tenant A's threads & watchlist must be 100% invisible to Tenant B
+    sA.createThread({ goal: '租户A的私密研究', stopRules: {}, faultMode: 'normal' });
+    sA.addThesis({ thscode: '600519.SH', name: '贵州茅台', assumptions: ['私密跟踪逻辑'] });
+    assert.equal(sA.listThreads().length, 1);
+    assert.equal(sB.listThreads().length, 0, '租户B不应看到租户A的研究历史');
+    assert.equal(sB.getMemory().theses.length, 0, '租户B不应看到租户A的自选跟踪');
+
+    // Global ¥10 budget is shared across all tenants (switching accounts cannot bypass cap!)
+    sA.recordHostedUsage({ runs: 1, costCny: 6.0 });
+    sB.recordHostedUsage({ runs: 1, costCny: 4.2 });
+    assert.equal(sA.getHostedQuotaStatus({ totalMaxCostCny: 10 }).ok, false);
+    assert.equal(sB.getHostedQuotaStatus({ totalMaxCostCny: 10 }).ok, false);
+
+    // Path traversal tenant ID must be rejected
+    assert.throws(() => mgr.getStore('../evil'), /无效/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

@@ -8,6 +8,44 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
+  <!-- Fullscreen Clean Login / Register Gate (Scheme B) -->
+  <div id="authGate" class="auth-gate hidden" role="dialog" aria-modal="true" aria-label="账户登录">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <i class="brand-dot" style="width:12px;height:12px;border-radius:4px;"></i>
+        <span>iFinD · 投资 X Buddy</span>
+      </div>
+      <div class="auth-sub">个人买方投研工作台 · 独立加密数据空间</div>
+
+      <div class="seg-switch" style="margin:14px 0 12px;">
+        <button id="authTabLogin" class="seg-btn active" type="button">登录</button>
+        <button id="authTabRegister" class="seg-btn" type="button">注册账号</button>
+      </div>
+
+      <form id="authForm" class="auth-form" autocomplete="on">
+        <label class="field-label">
+          <span>用户名</span>
+          <input id="authUsername" type="text" placeholder="2–24 位中英文、数字或下划线" autocomplete="username" required />
+        </label>
+        <label class="field-label">
+          <span>密码</span>
+          <input id="authPassword" type="password" placeholder="至少 6 位密码" autocomplete="current-password" required />
+        </label>
+        <label id="authConfirmWrap" class="field-label hidden">
+          <span>确认密码</span>
+          <input id="authConfirm" type="password" placeholder="再次输入密码" autocomplete="new-password" />
+        </label>
+        <div id="authError" class="micro hidden" style="color:var(--err-text);font-weight:500;"></div>
+        <button id="authSubmitBtn" class="btn btn-primary" type="submit" style="width:100%;padding:9px 14px;font-size:13.5px;">登录进入工作台</button>
+      </form>
+
+      <div class="auth-divider"><span>或</span></div>
+
+      <button id="authGuestBtn" class="btn" type="button" style="width:100%;padding:8px 14px;">免注册游客体验（独立临时空间）</button>
+      <div class="micro" style="margin-top:10px;text-align:center;line-height:1.5;">每个账号与游客均拥有独立隔离的研究历史、自选看板与交易复盘，他人不可见。</div>
+    </div>
+  </div>
+
   <!-- Ultra-Clean Native App Header (Centered 3-col Grid) -->
   <header class="app-header">
     <div class="header-left">
@@ -77,6 +115,14 @@
         <button id="saveSettingsBtn" class="btn btn-xs btn-primary" type="button">保存生效</button>
       </div>
       <div class="micro" style="margin-top:10px;line-height:1.5;">安全说明：自定义接口仅允许公网 HTTPS 地址；密钥仅存于当前浏览器本地，发起研究时通过加密请求头按需传递。</div>
+
+      <div class="settings-account-row">
+        <div>
+          <div style="font-size:12px;font-weight:600;color:var(--ink);" id="accountNameLabel">当前未登录</div>
+          <div class="micro" id="accountRoleLabel">独立数据空间</div>
+        </div>
+        <button id="logoutBtn" class="btn btn-xs btn-danger" type="button">退出登录</button>
+      </div>
     </div>
   </div>
 

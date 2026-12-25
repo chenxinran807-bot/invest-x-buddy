@@ -63,8 +63,9 @@ function slimReportForCheckpoint(report) {
 }
 
 export class FileStore {
-  constructor(filePath = path.join(CONFIG.dataDir, 'store.json')) {
+  constructor(filePath = path.join(CONFIG.dataDir, 'store.json'), quotaStore = null) {
     this.filePath = filePath;
+    this.quotaStore = quotaStore; // Optional shared global quota store across all tenants
     this.state = this._load();
   }
 
@@ -214,6 +215,7 @@ export class FileStore {
   }
 
   getHostedQuotaStatus({ totalMaxCostCny = CONFIG.hostedTotalMaxCostCny } = {}) {
+    if (this.quotaStore) return this.quotaStore.getHostedQuotaStatus({ totalMaxCostCny });
     const q = this._ensureQuotaState();
     const totalCostCny = Number((q.totalCostCny || 0).toFixed(4));
     const remainingCostCny = Number(Math.max(0, totalMaxCostCny - totalCostCny).toFixed(2));
@@ -229,6 +231,7 @@ export class FileStore {
   }
 
   recordHostedUsage({ runs = 0, costCny = 0 } = {}) {
+    if (this.quotaStore) return this.quotaStore.recordHostedUsage({ runs, costCny });
     const q = this._ensureQuotaState();
     if (runs > 0) {
       q.totalRuns = (q.totalRuns || 0) + runs;
@@ -357,5 +360,95 @@ export class FileStore {
     thread.telemetry = structuredClone(ckpt.telemetry);
     this.saveThread(thread);
     return ckpt;
+  }
+}
+
+/**
+ * Global Hosted Quota Store (shared across ALL registered users & guests so switching accounts
+ * can NEVER bypass the ¥10 total hosted budget cap!).
+ */
+export class GlobalQuotaStore {
+  constructor(filePath = path.join(CONFIG.dataDir, 'global_quota.json')) {
+    this.filePath = filePath;
+    this.state = this._load();
+  }
+
+  _load() {
+    try {
+      if (fs.existsSync(this.filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+        if (parsed && typeof parsed.totalCostCny === 'number') return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return { totalCostCny: 0, totalRuns: 0 };
+  }
+
+  save() {
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.state), 'utf8');
+    fs.renameSync(tmp, this.filePath);
+  }
+
+  getHostedQuotaStatus({ totalMaxCostCny = CONFIG.hostedTotalMaxCostCny } = {}) {
+    const totalCostCny = Number((this.state.totalCostCny || 0).toFixed(4));
+    const remainingCostCny = Number(Math.max(0, totalMaxCostCny - totalCostCny).toFixed(2));
+    const totalExceeded = totalMaxCostCny > 0 && totalCostCny >= totalMaxCostCny;
+    return {
+      ok: !totalExceeded,
+      totalExceeded,
+      totalCostCny,
+      totalMaxCostCny,
+      remainingCostCny,
+      totalRuns: this.state.totalRuns || 0
+    };
+  }
+
+  recordHostedUsage({ runs = 0, costCny = 0 } = {}) {
+    if (runs > 0) this.state.totalRuns = (this.state.totalRuns || 0) + runs;
+    if (Number.isFinite(costCny) && costCny > 0) {
+      this.state.totalCostCny = Number(((this.state.totalCostCny || 0) + costCny).toFixed(4));
+    }
+    this.save();
+    return this.state;
+  }
+}
+
+/**
+ * Multi-Tenant Isolated Store Manager:
+ * Every registered user or guest session gets its own isolated store file under `.data/tenants/<id>.json`.
+ */
+export class TenantStoreManager {
+  constructor({ dataDir = CONFIG.dataDir, quotaStore = null } = {}) {
+    this.dataDir = dataDir;
+    this.tenantsDir = path.join(dataDir, 'tenants');
+    this.quotaStore = quotaStore || new GlobalQuotaStore(path.join(dataDir, 'global_quota.json'));
+    this.cache = new Map();
+    this.maxCached = 200;
+  }
+
+  getStore(tenantId) {
+    const id = String(tenantId || '').trim();
+    if (!/^[ug]_[a-f0-9]{12}$/.test(id)) {
+      const err = new Error('无效的租户会话标识');
+      err.statusCode = 401;
+      throw err;
+    }
+    if (this.cache.has(id)) {
+      const val = this.cache.get(id);
+      this.cache.delete(id);
+      this.cache.set(id, val);
+      return val;
+    }
+    const filePath = path.join(this.tenantsDir, `${id}.json`);
+    const store = new FileStore(filePath, this.quotaStore);
+    if (this.cache.size >= this.maxCached) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey) this.cache.delete(oldestKey);
+    }
+    this.cache.set(id, store);
+    return store;
   }
 }

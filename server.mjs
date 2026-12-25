@@ -4,7 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CONFIG, getPublicHealth } from './server/config.mjs';
-import { FileStore } from './server/engine/store.mjs';
+import { TenantStoreManager } from './server/engine/store.mjs';
+import { AuthManager } from './server/engine/auth.mjs';
 import { LiveToolRegistry } from './server/engine/toolRegistry.mjs';
 import { ResearchHarness } from './server/engine/harness.mjs';
 import { computeContextMetrics } from './server/engine/context.mjs';
@@ -16,9 +17,25 @@ import { validateCustomBaseUrl, sanitizeModelName } from './server/engine/llm.mj
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
-const store = new FileStore();
-const toolRegistry = new LiveToolRegistry();
-const harness = new ResearchHarness({ store, toolRegistry });
+const authManager = new AuthManager();
+const tenantStores = new TenantStoreManager();
+const harnessCache = new Map();
+const publicToolRegistry = new LiveToolRegistry();
+
+function getTenantContext(user) {
+  const store = tenantStores.getStore(user.id);
+  let harness = harnessCache.get(user.id);
+  if (!harness) {
+    const toolRegistry = new LiveToolRegistry();
+    harness = new ResearchHarness({ store, toolRegistry });
+    if (harnessCache.size >= 200) {
+      const oldest = harnessCache.keys().next().value;
+      if (oldest) harnessCache.delete(oldest);
+    }
+    harnessCache.set(user.id, harness);
+  }
+  return { store, harness };
+}
 
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -29,9 +46,10 @@ const SECURITY_HEADERS = {
 };
 
 class HttpError extends Error {
-  constructor(statusCode, message) {
+  constructor(statusCode, message, code = null) {
     super(message);
     this.statusCode = statusCode;
+    if (code) this.code = code;
   }
 }
 
@@ -48,7 +66,6 @@ function getClientIp(req) {
       .split(',')
       .map(s => s.trim())
       .filter(Boolean);
-    // Rightmost proxy-appended entry is the real peer IP seen by the edge proxy (cannot be spoofed by client left-padding)
     const realIp = xff.length ? xff[xff.length - 1] : socketIp;
     return { ip: realIp, isLocal: false };
   }
@@ -58,9 +75,10 @@ function getClientIp(req) {
   return { ip: socketIp, isLocal: false };
 }
 
-function checkRateLimit(req, limitPerHour = 30) {
+function checkRateLimit(req, limitPerHour = 30, bucketPrefix = 'gen') {
   const { ip, isLocal } = getClientIp(req);
   if (isLocal) return true;
+  const key = `${bucketPrefix}:${ip}`;
   const now = Date.now();
   const windowMs = 3600 * 1000;
   if (rateHits.size >= MAX_RATE_BUCKETS) {
@@ -69,7 +87,6 @@ function checkRateLimit(req, limitPerHour = 30) {
       if (fresh.length === 0) rateHits.delete(k);
       else rateHits.set(k, fresh);
     }
-    // If still above cap, evict oldest 20% entries (FIFO) — never wipe the entire table!
     if (rateHits.size >= MAX_RATE_BUCKETS) {
       const toEvict = Math.ceil(MAX_RATE_BUCKETS * 0.2);
       let removed = 0;
@@ -80,11 +97,11 @@ function checkRateLimit(req, limitPerHour = 30) {
       }
     }
   }
-  const list = (rateHits.get(ip) || []).filter(ts => now - ts < windowMs);
+  const list = (rateHits.get(key) || []).filter(ts => now - ts < windowMs);
   if (list.length >= limitPerHour) return false;
   list.push(now);
-  rateHits.delete(ip);
-  rateHits.set(ip, list);
+  rateHits.delete(key);
+  rateHits.set(key, list);
   return true;
 }
 
@@ -97,11 +114,12 @@ const MIME = {
   '.svg': 'image/svg+xml'
 };
 
-function sendJson(res, status, data) {
+function sendJson(res, status, data, extraHeaders = {}) {
   res.writeHead(status, {
     ...SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store'
+    'Cache-Control': 'no-store',
+    ...extraHeaders
   });
   res.end(JSON.stringify(data));
 }
@@ -153,6 +171,14 @@ async function readBody(req) {
   return parsed;
 }
 
+function requireSession(req) {
+  const user = authManager.getSessionFromRequest(req);
+  if (!user) {
+    throw new HttpError(401, '请先登录或开启免注册游客体验', 'AUTH_REQUIRED');
+  }
+  return user;
+}
+
 function getLlmOverrideFromReq(req, body) {
   const fromHeaderKey = String(req.headers['x-llm-api-key'] || '').trim();
   const apiKeyOverride = fromHeaderKey || (typeof body?.apiKeyOverride === 'string' ? body.apiKeyOverride.trim() : '');
@@ -164,9 +190,8 @@ function getLlmOverrideFromReq(req, body) {
 }
 
 function assertHostedQuota(llmOv) {
-  // User-provided BYOK key is NEVER blocked by hosted budget cap!
   if (llmOv?.apiKeyOverride) return;
-  const q = store.getHostedQuotaStatus();
+  const q = tenantStores.quotaStore.getHostedQuotaStatus();
   if (!q.ok) {
     const err = new Error(`云端默认体验预算（¥${q.totalMaxCostCny}）已用完，请点右上角设置填入自有 API Key 继续使用。`);
     err.statusCode = 429;
@@ -213,199 +238,249 @@ const server = http.createServer(async (req, res) => {
     }
     const { pathname } = url;
 
+    // 1. Public Health & Authentication Endpoints
     if (pathname === '/api/health' && req.method === 'GET') {
       return sendJson(res, 200, getPublicHealth());
     }
 
-    if (pathname === '/api/bootstrap' && req.method === 'GET') {
-      return sendJson(res, 200, {
-        health: getPublicHealth(),
-        hostedQuota: store.getHostedQuotaStatus(),
-        threads: store.listThreads(),
-        memory: store.getMemory(),
-        proactiveLog: store.listProactiveLog(),
-        latestTradeReview: store.getLatestTradeReview(),
-        sampleTrades: ANONYMOUS_SAMPLE_TRADES,
-        tools: toolRegistry.listPublic()
-      });
+    if (pathname === '/api/auth/me' && req.method === 'GET') {
+      const user = authManager.getSessionFromRequest(req);
+      return sendJson(res, 200, { authenticated: Boolean(user), user: user || null });
     }
 
-    if (pathname === '/api/valuation/recalc' && req.method === 'POST') {
-      if (!checkRateLimit(req, 120)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+    if (pathname === '/api/auth/register' && req.method === 'POST') {
+      if (!checkRateLimit(req, 20, 'auth')) {
+        return sendJson(res, 429, { error: '操作过于频繁，请稍后再试' });
+      }
       const body = await readBody(req);
-      const model = computeValuationModel(body);
-      return sendJson(res, 200, { model });
+      const user = authManager.register({ username: body.username, password: body.password });
+      const cookie = authManager.buildSetCookieHeader(user, req);
+      return sendJson(res, 200, { authenticated: true, user }, { 'Set-Cookie': cookie });
     }
 
-    if (pathname === '/api/trades/review' && req.method === 'POST') {
-      if (!checkRateLimit(req, 30)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试。' });
+    if (pathname === '/api/auth/login' && req.method === 'POST') {
+      if (!checkRateLimit(req, 25, 'auth')) {
+        return sendJson(res, 429, { error: '登录尝试过于频繁，请稍后再试' });
+      }
       const body = await readBody(req);
-      const llmOv = getLlmOverrideFromReq(req, body);
-      assertHostedQuota(llmOv);
-      const review = await runTradeReview({
-        trades: body.trades || ANONYMOUS_SAMPLE_TRADES,
-        rawText: body.rawText || '',
-        ...llmOv,
-        onHostedCost: cost => store.recordHostedUsage({ costCny: cost })
-      });
-      if (!llmOv.apiKeyOverride) store.recordHostedUsage({ runs: 1 });
-      if (review.isAnonymousSample) {
-        store.saveTradeReview(review);
-      }
-      return sendJson(res, 200, { review, hostedQuota: store.getHostedQuotaStatus() });
+      const user = authManager.login({ username: body.username, password: body.password });
+      const cookie = authManager.buildSetCookieHeader(user, req);
+      return sendJson(res, 200, { authenticated: true, user }, { 'Set-Cookie': cookie });
     }
 
-    if (pathname === '/api/threads' && req.method === 'POST') {
-      const body = await readBody(req);
-      const llmOv = getLlmOverrideFromReq(req, body);
-      if (!llmOv.apiKeyOverride && !checkRateLimit(req, 30)) {
-        return sendJson(res, 429, { error: '请求过于频繁，请稍后再试或在设置中填入自有模型 Key。' });
+    if (pathname === '/api/auth/guest' && req.method === 'POST') {
+      if (!checkRateLimit(req, 30, 'auth')) {
+        return sendJson(res, 429, { error: '操作过于频繁，请稍后再试' });
       }
-      assertHostedQuota(llmOv);
-      if (!llmOv.apiKeyOverride) store.recordHostedUsage({ runs: 1 });
-      const thread = await harness.startResearch({
-        goal: body.goal,
-        mode: body.mode || 'fast',
-        stopRules: body.stopRules || {},
-        faultMode: body.faultMode || 'normal',
-        ...llmOv,
-        asyncRun: body.async !== false
-      });
-      return sendJson(res, 200, {
-        thread: serializeThread(thread),
-        threads: store.listThreads(),
-        hostedQuota: store.getHostedQuotaStatus()
-      });
+      await readBody(req);
+      const user = authManager.createGuest();
+      const cookie = authManager.buildSetCookieHeader(user, req);
+      return sendJson(res, 200, { authenticated: true, user }, { 'Set-Cookie': cookie });
     }
 
-    const threadMatch = pathname.match(/^\/api\/threads\/([^/]+)(?:\/(approve|stop|compact|restore|followup))?$/);
-    if (threadMatch) {
-      let threadId;
-      try {
-        threadId = decodeURIComponent(threadMatch[1]);
-      } catch {
-        throw new HttpError(400, '无效的线程编号');
-      }
-      const action = threadMatch[2];
-
-      if (!action && req.method === 'GET') {
-        const thread = store.getThread(threadId);
-        if (!thread) return sendJson(res, 404, { error: '未找到线程' });
-        return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads() });
-      }
-
-      if (action === 'followup' && req.method === 'POST') {
-        const body = await readBody(req);
-        const llmOv = getLlmOverrideFromReq(req, body);
-        if (!llmOv.apiKeyOverride && !checkRateLimit(req, 40)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试。' });
-        assertHostedQuota(llmOv);
-        if (!llmOv.apiKeyOverride) store.recordHostedUsage({ runs: 1 });
-        const thread = await harness.followUp({
-          threadId,
-          question: body.question,
-          faultMode: body.faultMode || null,
-          ...llmOv,
-          asyncRun: body.async !== false
-        });
-        return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads(), hostedQuota: store.getHostedQuotaStatus() });
-      }
-
-      if (action === 'approve' && req.method === 'POST') {
-        const body = await readBody(req);
-        const llmOv = getLlmOverrideFromReq(req, body);
-        if (!llmOv.apiKeyOverride && !checkRateLimit(req, 40)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试。' });
-        assertHostedQuota(llmOv);
-        const thread = await harness.resolveApproval({
-          threadId,
-          decision: body.decision || 'approve',
-          ...llmOv,
-          asyncRun: body.async !== false
-        });
-        return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads(), hostedQuota: store.getHostedQuotaStatus() });
-      }
-
-      if (action === 'stop' && req.method === 'POST') {
-        if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
-        verifyMutatingRequest(req);
-        const thread = harness.requestStop(threadId);
-        return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads() });
-      }
-
-      if (action === 'compact' && req.method === 'POST') {
-        if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
-        verifyMutatingRequest(req);
-        const result = harness.manualCompact(threadId);
-        return sendJson(res, 200, { thread: serializeThread(result.thread), compaction: result.compaction });
-      }
-
-      if (action === 'restore' && req.method === 'POST') {
-        const body = await readBody(req);
-        const llmOv = getLlmOverrideFromReq(req, body);
-        if (!llmOv.apiKeyOverride && !checkRateLimit(req, 30)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试。' });
-        if (body.resume) assertHostedQuota(llmOv);
-        const thread = await harness.restoreCheckpoint({
-          threadId,
-          ckptId: body.ckptId,
-          resume: Boolean(body.resume),
-          faultMode: body.faultMode || null,
-          ...llmOv,
-          asyncRun: body.async !== false
-        });
-        return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads(), hostedQuota: store.getHostedQuotaStatus() });
-      }
-    }
-
-    if (pathname === '/api/memory' && req.method === 'PATCH') {
-      if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
-      const body = await readBody(req);
-      const memory = store.updateMemory(body);
-      return sendJson(res, 200, { memory });
-    }
-
-    if (pathname === '/api/memory/theses' && req.method === 'POST') {
-      if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
-      const body = await readBody(req);
-      const thesis = store.addThesis(body);
-      return sendJson(res, 200, { thesis, memory: store.getMemory() });
-    }
-
-    const delThesisMatch = pathname.match(/^\/api\/memory\/theses\/([^/]+)$/);
-    if (delThesisMatch && req.method === 'DELETE') {
-      if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+    if (pathname === '/api/auth/logout' && req.method === 'POST') {
       verifyMutatingRequest(req);
-      let idOrCode;
-      try {
-        idOrCode = decodeURIComponent(delThesisMatch[1]);
-      } catch {
-        throw new HttpError(400, '无效的标的标识');
+      const clearCookie = authManager.buildClearCookieHeader(req);
+      return sendJson(res, 200, { authenticated: false, user: null }, { 'Set-Cookie': clearCookie });
+    }
+
+    // 2. All Other /api/* Endpoints Strictly Require Authenticated Session + Tenant Isolation
+    if (pathname.startsWith('/api/')) {
+      const user = requireSession(req);
+      const { store, harness } = getTenantContext(user);
+
+      if (pathname === '/api/bootstrap' && req.method === 'GET') {
+        return sendJson(res, 200, {
+          user,
+          health: getPublicHealth(),
+          hostedQuota: tenantStores.quotaStore.getHostedQuotaStatus(),
+          threads: store.listThreads(),
+          memory: store.getMemory(),
+          proactiveLog: store.listProactiveLog(),
+          latestTradeReview: store.getLatestTradeReview(),
+          sampleTrades: ANONYMOUS_SAMPLE_TRADES,
+          tools: publicToolRegistry.listPublic()
+        });
       }
-      const deleted = store.deleteThesis(idOrCode);
-      return sendJson(res, 200, { deleted, memory: store.getMemory() });
+
+      if (pathname === '/api/valuation/recalc' && req.method === 'POST') {
+        if (!checkRateLimit(req, 120)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+        const body = await readBody(req);
+        const model = computeValuationModel(body);
+        return sendJson(res, 200, { model });
+      }
+
+      if (pathname === '/api/trades/review' && req.method === 'POST') {
+        if (!checkRateLimit(req, 30)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试。' });
+        const body = await readBody(req);
+        const llmOv = getLlmOverrideFromReq(req, body);
+        assertHostedQuota(llmOv);
+        const review = await runTradeReview({
+          trades: body.trades || ANONYMOUS_SAMPLE_TRADES,
+          rawText: body.rawText || '',
+          ...llmOv,
+          onHostedCost: cost => tenantStores.quotaStore.recordHostedUsage({ costCny: cost })
+        });
+        if (!llmOv.apiKeyOverride) tenantStores.quotaStore.recordHostedUsage({ runs: 1 });
+        // Stored ONLY in this user's own isolated tenant store (never shared globally!)
+        store.saveTradeReview(review);
+        return sendJson(res, 200, { review, hostedQuota: tenantStores.quotaStore.getHostedQuotaStatus() });
+      }
+
+      if (pathname === '/api/threads' && req.method === 'POST') {
+        const body = await readBody(req);
+        const llmOv = getLlmOverrideFromReq(req, body);
+        if (!llmOv.apiKeyOverride && !checkRateLimit(req, 30)) {
+          return sendJson(res, 429, { error: '请求过于频繁，请稍后再试或在设置中填入自有模型 Key。' });
+        }
+        assertHostedQuota(llmOv);
+        if (!llmOv.apiKeyOverride) tenantStores.quotaStore.recordHostedUsage({ runs: 1 });
+        const thread = await harness.startResearch({
+          goal: body.goal,
+          mode: body.mode || 'fast',
+          stopRules: body.stopRules || {},
+          faultMode: body.faultMode || 'normal',
+          ...llmOv,
+          asyncRun: body.async !== false
+        });
+        return sendJson(res, 200, {
+          thread: serializeThread(thread),
+          threads: store.listThreads(),
+          hostedQuota: tenantStores.quotaStore.getHostedQuotaStatus()
+        });
+      }
+
+      const threadMatch = pathname.match(/^\/api\/threads\/([^/]+)(?:\/(approve|stop|compact|restore|followup))?$/);
+      if (threadMatch) {
+        let threadId;
+        try {
+          threadId = decodeURIComponent(threadMatch[1]);
+        } catch {
+          throw new HttpError(400, '无效的线程编号');
+        }
+        const action = threadMatch[2];
+
+        if (!action && req.method === 'GET') {
+          const thread = store.getThread(threadId);
+          if (!thread) return sendJson(res, 404, { error: '未找到线程' });
+          return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads() });
+        }
+
+        if (action === 'followup' && req.method === 'POST') {
+          const body = await readBody(req);
+          const llmOv = getLlmOverrideFromReq(req, body);
+          if (!llmOv.apiKeyOverride && !checkRateLimit(req, 40)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试。' });
+          assertHostedQuota(llmOv);
+          if (!llmOv.apiKeyOverride) tenantStores.quotaStore.recordHostedUsage({ runs: 1 });
+          const thread = await harness.followUp({
+            threadId,
+            question: body.question,
+            faultMode: body.faultMode || null,
+            ...llmOv,
+            asyncRun: body.async !== false
+          });
+          return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads(), hostedQuota: tenantStores.quotaStore.getHostedQuotaStatus() });
+        }
+
+        if (action === 'approve' && req.method === 'POST') {
+          const body = await readBody(req);
+          const llmOv = getLlmOverrideFromReq(req, body);
+          if (!llmOv.apiKeyOverride && !checkRateLimit(req, 40)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试。' });
+          assertHostedQuota(llmOv);
+          const thread = await harness.resolveApproval({
+            threadId,
+            decision: body.decision || 'approve',
+            ...llmOv,
+            asyncRun: body.async !== false
+          });
+          return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads(), hostedQuota: tenantStores.quotaStore.getHostedQuotaStatus() });
+        }
+
+        if (action === 'stop' && req.method === 'POST') {
+          if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+          verifyMutatingRequest(req);
+          const thread = harness.requestStop(threadId);
+          return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads() });
+        }
+
+        if (action === 'compact' && req.method === 'POST') {
+          if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+          verifyMutatingRequest(req);
+          const result = harness.manualCompact(threadId);
+          return sendJson(res, 200, { thread: serializeThread(result.thread), compaction: result.compaction });
+        }
+
+        if (action === 'restore' && req.method === 'POST') {
+          const body = await readBody(req);
+          const llmOv = getLlmOverrideFromReq(req, body);
+          if (!llmOv.apiKeyOverride && !checkRateLimit(req, 30)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试。' });
+          if (body.resume) assertHostedQuota(llmOv);
+          const thread = await harness.restoreCheckpoint({
+            threadId,
+            ckptId: body.ckptId,
+            resume: Boolean(body.resume),
+            faultMode: body.faultMode || null,
+            ...llmOv,
+            asyncRun: body.async !== false
+          });
+          return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads(), hostedQuota: tenantStores.quotaStore.getHostedQuotaStatus() });
+        }
+      }
+
+      if (pathname === '/api/memory' && req.method === 'PATCH') {
+        if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+        const body = await readBody(req);
+        const memory = store.updateMemory(body);
+        return sendJson(res, 200, { memory });
+      }
+
+      if (pathname === '/api/memory/theses' && req.method === 'POST') {
+        if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+        const body = await readBody(req);
+        const thesis = store.addThesis(body);
+        return sendJson(res, 200, { thesis, memory: store.getMemory() });
+      }
+
+      const delThesisMatch = pathname.match(/^\/api\/memory\/theses\/([^/]+)$/);
+      if (delThesisMatch && req.method === 'DELETE') {
+        if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+        verifyMutatingRequest(req);
+        let idOrCode;
+        try {
+          idOrCode = decodeURIComponent(delThesisMatch[1]);
+        } catch {
+          throw new HttpError(400, '无效的标的标识');
+        }
+        const deleted = store.deleteThesis(idOrCode);
+        return sendJson(res, 200, { deleted, memory: store.getMemory() });
+      }
+
+      if (pathname === '/api/proactive/run' && req.method === 'POST') {
+        if (!checkRateLimit(req, 30)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试。' });
+        const body = await readBody(req);
+        const entry = await runThesisWatch({
+          store,
+          thesisId: body.thesisId || null,
+          mode: body.mode || 'watch'
+        });
+        return sendJson(res, 200, {
+          entry,
+          proactiveLog: store.listProactiveLog(),
+          memory: store.getMemory()
+        });
+      }
+
+      if (pathname === '/api/proactive/feedback' && req.method === 'POST') {
+        if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+        const body = await readBody(req);
+        const out = store.recordProactiveFeedback(body.logId, body.feedback);
+        return sendJson(res, 200, { ...out, proactiveLog: store.listProactiveLog() });
+      }
+
+      return sendJson(res, 404, { error: 'API Not Found' });
     }
 
-    if (pathname === '/api/proactive/run' && req.method === 'POST') {
-      if (!checkRateLimit(req, 30)) return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
-      const body = await readBody(req);
-      const entry = await runThesisWatch({
-        store,
-        thesisId: body.thesisId || null,
-        mode: body.mode || 'watch'
-      });
-      return sendJson(res, 200, {
-        entry,
-        proactiveLog: store.listProactiveLog(),
-        memory: store.getMemory()
-      });
-    }
-
-    if (pathname === '/api/proactive/feedback' && req.method === 'POST') {
-      if (!checkRateLimit(req, 60)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
-      const body = await readBody(req);
-      const out = store.recordProactiveFeedback(body.logId, body.feedback);
-      return sendJson(res, 200, { ...out, proactiveLog: store.listProactiveLog() });
-    }
-
-    // Static assets (GET/HEAD only, strict path containment against prefix & symlink traversal)
+    // 3. Static Assets (GET/HEAD only, strict path containment against prefix & symlink traversal)
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return sendJson(res, 405, { error: 'Method Not Allowed' });
     }
@@ -463,5 +538,5 @@ server.headersTimeout = 30000;
 server.requestTimeout = 135000;
 
 server.listen(CONFIG.port, '0.0.0.0', () => {
-  console.log(`Invest X Buddy v3.1 listening on http://0.0.0.0:${CONFIG.port}`);
+  console.log(`Invest X Buddy v3.2 (Multi-Tenant Auth) listening on http://0.0.0.0:${CONFIG.port}`);
 });

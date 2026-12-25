@@ -35,9 +35,10 @@
 5. **Phase 4 · 独立审校层与全树合规门禁（`server/engine/critic.mjs` / `compliance.mjs`）**：
    - 递归审校报告全部可见字段（跳过用户原始 `question`），对违规买卖/点位/目标价/收益承诺措辞执行软化与硬阻断兜底；
    - 逐一校验所有 `[E1]` 证据编号合法性，数据异常/缺失/过期时严禁静默输出正常结论。
-6. **生产级 Web 安全加固（`server.mjs` / `Dockerfile`）**：
-   - 5 项 HTTP 安全响应头（CSP / nosniff / X-Frame-Options: DENY / Referrer-Policy / Permissions-Policy）；
-   - 全量 XSS 转义、静态文件 `path.relative` + `fs.realpath` 目录与符号链接防穿越、同源 Origin + Content-Type CSRF 防护、反代右侧 IP 频控 + FIFO 淘汰、BYOK 专用请求头按需传递 + 错误日志密钥脱敏、私人交割单零落盘共享、容器非 root（`USER node`）运行。
+6. **生产级账户认证、多租户隔离与 Web 安全加固（`server.mjs` / `server/engine/auth.mjs` / `Dockerfile`）**：
+   - **强门禁登录页 + 多租户物理隔离**：支持用户名/密码注册登录（Node 原生 `crypto.scrypt` 加盐哈希 + `timingSafeEqual` + HMAC-SHA256 `HttpOnly; SameSite=Lax; Secure` 签名会话 Cookie）及一键「免注册游客体验」；除健康检查与认证接口外，全部 `/api/*` 强制校验会话（未登录一律 401），每个账号与游客拥有独立隔离数据文件（`.data/tenants/<id>.json`），他人不可见；
+   - **自定义模型设置 + 全局 ¥10 托管预算封顶**：右上角 `⚙` 设置支持切换默认托管模型或任意 OpenAI 兼容 HTTPS 模型/Base URL/API Key（带严格 SSRF 防护），全站跨账号/游客共享 ¥10 累计托管预算封顶（填入自有 Key 不受限）；
+   - 5 项 HTTP 安全响应头（CSP / nosniff / X-Frame-Options: DENY / Referrer-Policy / Permissions-Policy）、全量 XSS 转义、静态文件 `path.relative` + `fs.realpath` 目录防穿越、同源 Origin CSRF 防护、反代右侧 IP 频控与容器非 root（`USER node`）运行。
 
 ---
 
@@ -66,13 +67,15 @@ IFIND_MCP_AUTH="Bearer your_ifind_token"
 LLM_BASE_URL=https://api.kimi.com/coding/v1
 LLM_API_KEY=your_llm_api_key
 LLM_MODEL=k3.2-flash
+HOSTED_TOTAL_MAX_COST_CNY=10 # 云端默认体验累计总预算封顶（元），跨账号共享；用户自带 Key 不受限
+SESSION_SECRET=optional_32_byte_random_secret # 可选，未设置时自动在 .data/ 生成持久化随机密钥
 TRUST_PROXY=false # 部署于 Railway/Nginx 反代后可设 true（Railway 环境自动识别）
 ```
 
 ### 运行与测试
 
 ```bash
-# 运行全部 10 项核心单测（主链路/审批/故障注入/停止规则/合规硬阻断/正反T复盘/量化引擎/多股提取/L2压缩/原子存储）
+# 运行全部 17 项核心单测（主链路/审批/故障注入/停止规则/合规硬阻断/正反T复盘/量化引擎/多股提取/L2压缩/原子存储/Steer/动态规划/选股时效/SSRF/托管预算/账户认证与多租户隔离）
 npm test
 
 # 启动服务

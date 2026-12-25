@@ -30,6 +30,7 @@ function saveModelPref(pref) {
 }
 
 let state = {
+  user: null,
   health: null,
   hostedQuota: null,
   threads: [],
@@ -95,6 +96,9 @@ async function api(url, opts = {}) {
     if (data.quota) {
       state.hostedQuota = data.quota;
       renderHeader();
+    }
+    if (res.status === 401 && data.code === 'AUTH_REQUIRED') {
+      showAuthGate();
     }
     if (data.code === 'HOSTED_QUOTA_EXCEEDED') {
       openSettingsModal('custom');
@@ -263,12 +267,53 @@ function looksLikeNewStockSwitch(inputText, activeReport) {
   return false;
 }
 
+let authMode = 'login';
+
+function showAuthGate() {
+  stopPolling();
+  state.user = null;
+  state.activeThread = null;
+  state.threads = [];
+  $('authGate')?.classList.remove('hidden');
+}
+
+function hideAuthGate() {
+  $('authGate')?.classList.add('hidden');
+}
+
+function setAuthMode(mode) {
+  authMode = mode === 'register' ? 'register' : 'login';
+  $('authTabLogin')?.classList.toggle('active', authMode === 'login');
+  $('authTabRegister')?.classList.toggle('active', authMode === 'register');
+  $('authConfirmWrap')?.classList.toggle('hidden', authMode !== 'register');
+  if ($('authSubmitBtn')) {
+    $('authSubmitBtn').textContent = authMode === 'register' ? '注册并进入工作台' : '登录进入工作台';
+  }
+  if ($('authError')) {
+    $('authError').textContent = '';
+    $('authError').classList.add('hidden');
+  }
+}
+
 async function bootstrap() {
-  // Hide voice button gracefully on browsers without Web Speech API so users never hit dead buttons
   if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) {
     $('voiceBtn')?.classList.add('hidden');
   }
+  try {
+    const me = await api('/api/auth/me');
+    if (!me.authenticated) {
+      showAuthGate();
+      return;
+    }
+    state.user = me.user;
+    hideAuthGate();
+  } catch {
+    showAuthGate();
+    return;
+  }
+
   const data = await api('/api/bootstrap');
+  state.user = data.user || state.user;
   state.health = data.health;
   state.hostedQuota = data.hostedQuota || null;
   state.threads = data.threads || [];
@@ -334,6 +379,14 @@ function renderHeader() {
     $('hostedQuotaNote').textContent = q.ok
       ? `使用云端体验配置，免填即用（当前剩余体验预算 ¥${q.remainingCostCny.toFixed(2)} / ¥${q.totalMaxCostCny}；用尽后可切至右侧填入自有 Key 无限续用）。`
       : `云端体验预算（¥${q.totalMaxCostCny}）已用完，请切换至右侧「自定义模型」填入自有 API Key 继续使用。`;
+  }
+  if ($('accountNameLabel')) {
+    $('accountNameLabel').textContent = state.user ? `当前账号：${state.user.username}` : '当前未登录';
+  }
+  if ($('accountRoleLabel')) {
+    $('accountRoleLabel').textContent = state.user?.isGuest
+      ? '免注册临时独立空间（退出后新建会话）'
+      : '已注册专属账号 · 隐私空间隔离';
   }
   if ($('providerStatusLine')) {
     $('providerStatusLine').textContent = `数据源：扶摇 ${p.fuyaoConfigured ? 'LIVE' : 'OFF'} · iFinD MCP ${p.ifindMcpConfigured ? 'LIVE' : 'OFF'} · 当前模型 ${activeModelName}`;
@@ -1798,6 +1851,69 @@ $('saveSettingsBtn')?.addEventListener('click', () => {
   renderHeader();
   $('settingsModal')?.classList.add('hidden');
   showToast(`已切换模型：${model}`);
+});
+
+// Auth Gate & Logout Event Bindings
+$('authTabLogin')?.addEventListener('click', () => setAuthMode('login'));
+$('authTabRegister')?.addEventListener('click', () => setAuthMode('register'));
+
+$('authForm')?.addEventListener('submit', async e => {
+  e.preventDefault();
+  const username = ($('authUsername')?.value || '').trim();
+  const password = $('authPassword')?.value || '';
+  const confirm = $('authConfirm')?.value || '';
+  const errBox = $('authError');
+  const setErr = msg => {
+    if (!errBox) return;
+    errBox.textContent = msg;
+    errBox.classList.toggle('hidden', !msg);
+  };
+  setErr('');
+  if (authMode === 'register' && password !== confirm) {
+    setErr('两次输入的密码不一致');
+    return;
+  }
+  const btn = $('authSubmitBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
+    const res = await api(endpoint, { method: 'POST', body: { username, password } });
+    state.user = res.user;
+    $('authPassword').value = '';
+    if ($('authConfirm')) $('authConfirm').value = '';
+    hideAuthGate();
+    showToast(`欢迎回来，${res.user.username}`);
+    await bootstrap();
+  } catch (err) {
+    setErr(err.message || '登录失败');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+$('authGuestBtn')?.addEventListener('click', async () => {
+  const btn = $('authGuestBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/api/auth/guest', { method: 'POST', body: {} });
+    state.user = res.user;
+    hideAuthGate();
+    showToast(`已开启独立游客空间（${res.user.username}）`);
+    await bootstrap();
+  } catch (err) {
+    showToast(`进入失败：${err.message}`, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+$('logoutBtn')?.addEventListener('click', async () => {
+  try {
+    await api('/api/auth/logout', { method: 'POST', body: {} });
+  } catch {}
+  $('settingsModal')?.classList.add('hidden');
+  showAuthGate();
+  showToast('已安全退出登录');
 });
 
 $('openHistoryBtn').onclick = () => $('historyDrawer').classList.remove('hidden');
