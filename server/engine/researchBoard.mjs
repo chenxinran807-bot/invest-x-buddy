@@ -173,6 +173,90 @@ async function resolveOneEquity(cand) {
   return null;
 }
 
+/**
+ * Adaptive Dynamic Planner (Plan A):
+ * Chooses ONLY the relevant data tracks for the user's specific question instead of running a fixed 9-tool bundle.
+ * Returns { tracks: Set<string>, intentLabel: string, rationale: string }.
+ */
+export function planResearchTracks({ goal = '', mode = 'fast', hasExplicitPeers = false } = {}) {
+  const isDeep = mode === 'deep';
+  const g = String(goal || '');
+
+  const asksPriceTechFlow = /(行情|走势|股价|涨跌|技术|均线|资金|主力|换手|融资|抄底|突破|支撑|压力|量价|短线|波段|强弱)/.test(g);
+  const asksEventStory = /(新闻|催化|大单|订单|事件|利好|利空|政策|影响|故事|转型|改革|公告|调研|湿实验|AI制药|涨价|降价|产品|新品|发布|合作|并购|回购|减持)/.test(g);
+  const asksValFin = /(估值|市盈率|PE|PB|PS|贵不贵|便宜|便宜吗|Price-?in|计价|财报|业绩|利润|扣非|营收|现金流|毛利率|ROE|排雷|水分|生物资产|剪刀差|基本面|分红|股息|盈利|安全边际)/.test(g);
+  const asksPeers = hasExplicitPeers || /(同业|对比|可比|横向|竞争对手|同行|vs|PK)/i.test(g);
+  const asksComprehensive = isDeep || /(全面|深度|完整|系统|全景|怎么样|怎么看|分析一下|研究一下)/.test(g);
+
+  // Determine whether this is a focused question vs a broad comprehensive study
+  const focusedSignalCount = [asksPriceTechFlow, asksEventStory, asksValFin].filter(Boolean).length;
+  const isFocused = !isDeep && !hasExplicitPeers && focusedSignalCount === 1 && !/(全面|深度|完整|全景)/.test(g);
+
+  const tracks = new Set(['quote']); // Live quote is always included (~100ms) for the Market Ticker Hero
+  let intentLabel = '全面买方研究';
+  const parts = ['实时行情'];
+
+  if (isFocused && asksPriceTechFlow) {
+    intentLabel = '行情走势与资金面聚焦';
+    tracks.add('kline');
+    tracks.add('capitalFlow');
+    tracks.add('recentNews');
+    parts.push('近1年量价走势', '近5日主力资金', '近期催化新闻');
+  } else if (isFocused && asksEventStory) {
+    intentLabel = '事件催化与故事推演';
+    tracks.add('valuation');
+    tracks.add('recentNews');
+    tracks.add('notices');
+    tracks.add('institutionalResearch');
+    tracks.add('ifindFund');
+    parts.push('估值锚点', '近30天新闻', '交易所公告', '机构调研', '市值与核心盈利');
+  } else if (isFocused && asksValFin) {
+    intentLabel = '基本面估值与财报排雷';
+    tracks.add('valuation');
+    tracks.add('multiFin');
+    tracks.add('ifindFund');
+    tracks.add('notices');
+    tracks.add('recentNews');
+    parts.push('估值快照', '近4期财报质量', '总市值与扣非盈利', '最新公告', '近期新闻');
+  } else {
+    // Broad / multi-dimension / deep / head-to-head comparison: pick dynamically based on signals + mode
+    tracks.add('valuation');
+    tracks.add('recentNews');
+    parts.push('估值快照', '近期新闻');
+
+    if (asksComprehensive || asksPriceTechFlow || isDeep) {
+      tracks.add('kline');
+      tracks.add('capitalFlow');
+      parts.push('近1年走势结构', '近5日主力资金');
+    }
+    if (asksComprehensive || asksValFin || isDeep || hasExplicitPeers) {
+      tracks.add('multiFin');
+      tracks.add('ifindFund');
+      parts.push('近4期财报', '总市值与核心盈利');
+    }
+    if (asksComprehensive || asksEventStory || isDeep) {
+      tracks.add('notices');
+      parts.push('交易所公告');
+    }
+    if (isDeep || (asksEventStory && !isFocused)) {
+      tracks.add('institutionalResearch');
+      parts.push('机构调研纪要');
+    }
+  }
+
+  if (asksPeers) {
+    tracks.add('peers');
+    parts.push('同业估值对比');
+  }
+
+  return {
+    tracks,
+    intentLabel,
+    plannedCount: tracks.size,
+    rationale: `识别为「${intentLabel}」，动态规划核验：${parts.join('、')}`
+  };
+}
+
 export async function runParallelBlackboard({ thread, goal, mode = 'fast', faultMode = 'normal', onProgress = null }) {
   const t0 = Date.now();
   const isDeep = mode === 'deep';
@@ -211,10 +295,9 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
   let targetName = primary.name;
 
   const initialArchetype = routeArchetype({ goal, targetName, targetThscode });
-  const peerLabel = explicitPeers.length
-    ? `与 ${explicitPeers.map(p => p.name).join('、')} 并排对比，`
-    : '';
-  emit(`已锁定 ${targetName}（${initialArchetype.shortTag}），${peerLabel}并行核验行情、250日走势结构、多期财报与主力资金...`);
+  const plan = planResearchTracks({ goal, mode, hasExplicitPeers: explicitPeers.length > 0 });
+  const peerLabel = explicitPeers.length ? `（对比 ${explicitPeers.map(p => p.name).join('、')}）` : '';
+  emit(`已锁定 ${targetName}${peerLabel}｜${plan.rationale}...`);
 
   const wrapTimed = async (fn) => {
     const st = Date.now();
@@ -227,10 +310,16 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
   const endDateStr = today.toISOString().slice(0, 10);
   const startDateStr = new Date(today.getTime() - 35 * 24 * 3600 * 1000).toISOString().slice(0, 10);
 
-  const trackPromises = {
-    quote: wrapTimed(() => fuyao.getQuoteSnapshot(targetThscode)),
-    kline: wrapTimed(() => fuyao.getHistoricalKline(targetThscode, 375)),
-    valuation: wrapTimed(async () => {
+  // Only dispatch the dynamically planned tracks!
+  const trackPromises = {};
+  const trackMeta = {};
+
+  if (plan.tracks.has('quote')) {
+    trackPromises.quote = wrapTimed(() => fuyao.getQuoteSnapshot(targetThscode));
+    trackMeta.quote = ['fuyao_quote_snapshot', { thscodes: targetThscode }];
+  }
+  if (plan.tracks.has('valuation') || faultMode === 'tool_failure' || faultMode === 'stale_conflict') {
+    trackPromises.valuation = wrapTimed(async () => {
       if (faultMode === 'tool_failure') {
         throw new Error('503 Service Unavailable: 估值上游超时（故障注入验证）');
       }
@@ -247,8 +336,15 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
         };
       }
       return res;
-    }),
-    multiFin: wrapTimed(async () => {
+    });
+    trackMeta.valuation = ['fuyao_valuation_snapshot', { thscodes: targetThscode }];
+  }
+  if (plan.tracks.has('kline')) {
+    trackPromises.kline = wrapTimed(() => fuyao.getHistoricalKline(targetThscode, 375));
+    trackMeta.kline = ['fuyao_kline_daily', { thscode: targetThscode, days: 375 }];
+  }
+  if (plan.tracks.has('multiFin') || faultMode === 'missing_fields') {
+    trackPromises.multiFin = wrapTimed(async () => {
       const res = await fuyao.getMultiPeriodFinancials(targetThscode);
       if (faultMode === 'missing_fields') {
         const mutated = { ...res.raw.indicators, sale_gross_margin: null, index_weighted_avg_roe: null, net_profit_yoy_growth_ratio: null };
@@ -261,23 +357,36 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
         };
       }
       return res;
-    }),
-    notices: wrapTimed(() => fuyao.getNoticeList(targetThscode, isDeep ? 8 : 5)),
-    ifindFund: wrapTimed(() => ifind.callIfindTool('get_security_indicators', {
+    });
+    trackMeta.multiFin = ['fuyao_financial_indicators', { thscode: targetThscode, periods: 'multi' }];
+  }
+  if (plan.tracks.has('notices')) {
+    trackPromises.notices = wrapTimed(() => fuyao.getNoticeList(targetThscode, isDeep ? 8 : 5));
+    trackMeta.notices = ['fuyao_notice_list', { thscode: targetThscode }];
+  }
+  if (plan.tracks.has('ifindFund')) {
+    trackPromises.ifindFund = wrapTimed(() => ifind.callIfindTool('get_security_indicators', {
       market: 'A股',
       query: `${targetName || targetThscode} 总市值 营业收入 归母净利润 扣非净利润`
-    })),
-    capitalFlow: wrapTimed(() => ifind.callIfindTool('get_security_indicators', {
+    }));
+    trackMeta.ifindFund = ['ifind_core_financials', { target: targetName || targetThscode }];
+  }
+  if (plan.tracks.has('capitalFlow')) {
+    trackPromises.capitalFlow = wrapTimed(() => ifind.callIfindTool('get_security_indicators', {
       market: 'A股',
       query: `${targetName || targetThscode} 近5日主力资金净流入 换手率 融资余额`
-    })),
-    recentNews: wrapTimed(() => ifind.callIfindTool('search_news', {
-      query: `${targetName || targetThscode} ${explicitPeers.map(p => p.name).join(' ')} 行业动态 业绩 催化 市场逻辑`,
+    }));
+    trackMeta.capitalFlow = ['ifind_capital_flow', { target: targetName || targetThscode }];
+  }
+  if (plan.tracks.has('recentNews')) {
+    trackPromises.recentNews = wrapTimed(() => ifind.callIfindTool('search_news', {
+      query: `${targetName || targetThscode} ${explicitPeers.map(p => p.name).join(' ')} ${goal.slice(0, 24)}`,
       size: 5,
       time_start: startDateStr,
       time_end: endDateStr
-    }))
-  };
+    }));
+    trackMeta.recentNews = ['ifind_search_news', { query: `${targetName || targetThscode} 近期新闻与催化` }];
+  }
 
   const keys = Object.keys(trackPromises);
   const settled = await Promise.allSettled(Object.values(trackPromises));
@@ -285,23 +394,15 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
   keys.forEach((k, i) => { results[k] = settled[i]; });
 
   const evMap = {};
-  const saveTrack = (key, toolName, args) => {
+  for (const key of keys) {
+    const [toolName, args] = trackMeta[key];
     const s = results[key];
     if (s.status === 'fulfilled') {
       evMap[key] = recordEvidence(thread, { tool: toolName, args, res: s.value, ok: true });
     } else {
       evMap[key] = recordEvidence(thread, { tool: toolName, args, ok: false, err: s.reason });
     }
-  };
-
-  saveTrack('quote', 'fuyao_quote_snapshot', { thscodes: targetThscode });
-  saveTrack('valuation', 'fuyao_valuation_snapshot', { thscodes: targetThscode });
-  saveTrack('kline', 'fuyao_kline_daily', { thscode: targetThscode, days: 375 });
-  saveTrack('multiFin', 'fuyao_financial_indicators', { thscode: targetThscode, periods: 'multi' });
-  saveTrack('notices', 'fuyao_notice_list', { thscode: targetThscode });
-  saveTrack('ifindFund', 'ifind_core_financials', { target: targetName || targetThscode });
-  saveTrack('capitalFlow', 'ifind_capital_flow', { target: targetName || targetThscode });
-  saveTrack('recentNews', 'ifind_search_news', { query: `${targetName || targetThscode} 近期新闻与催化` });
+  }
 
   const quoteItem = evMap.quote?.raw?.items?.[0] || null;
   const valItem = evMap.valuation?.quality === 'OK' ? (evMap.valuation?.raw?.items?.[0] || null) : null;
@@ -343,22 +444,23 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
     archetypeId: archetype.id
   });
 
-  // Step 2: Explicit Multi-Stock Comparison OR Deep Mode Peer/Institutional Research Drilldown
+  // Step 2: Dynamically planned Peer Comparison & Institutional Research Drilldown
   const peerCodes = Array.from(new Set([
     ...explicitPeers.map(p => p.thscode),
     ...(archetype.suggestedPeers || [])
   ])).filter(c => c && c !== targetThscode).slice(0, 3);
 
-  const wantsPeers = explicitPeers.length > 0 || isDeep || /(同业|对比|可比|横向|竞争对手|同行|vs|PK)/i.test(goal);
+  const wantsPeers = plan.tracks.has('peers');
+  const wantsInstResearch = plan.tracks.has('institutionalResearch') || (isDeep && anomalies.length > 0);
   let peerEvidence = null;
   let drillEvidence = null;
 
-  if ((wantsPeers && peerCodes.length > 0) || isDeep) {
+  if ((wantsPeers && peerCodes.length > 0) || wantsInstResearch) {
     emit(explicitPeers.length > 0
-      ? `正在拉取 ${targetName} 与 ${explicitPeers.map(p => p.name).join('、')} 的同口径估值与行业景气度对比...`
-      : isDeep
-        ? `深度模式：已识别 ${anomalies.length} 项重点异常信号，正在并行拉取同业估值坐标与机构调研纪要...`
-        : '正在横向对比同业估值与行业景气度...');
+      ? `正在拉取 ${targetName} 与 ${explicitPeers.map(p => p.name).join('、')} 的同口径估值与财务质量对比...`
+      : wantsInstResearch && anomalies.length > 0
+        ? `已发现 ${anomalies.length} 项关键异动，正在定向查阅机构调研纪要${wantsPeers ? '与同业估值' : ''}...`
+        : '正在补充核验机构调研与同业数据...');
 
     const deepTasks = [];
     if (wantsPeers && peerCodes.length > 0) {
@@ -419,8 +521,8 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
       }
     }
 
-    if (isDeep) {
-      const drillQuery = anomalies.find(a => a.drillQuery)?.drillQuery || '在手订单 业绩展望 产能 行业景气';
+    if (wantsInstResearch) {
+      const drillQuery = anomalies.find(a => a.drillQuery)?.drillQuery || `${goal.slice(0, 20)} 在手订单 业绩展望`;
       deepTasks.push(
         wrapTimed(() => ifind.callIfindTool('search_special_text', {
           source: '机构调研',
@@ -456,6 +558,8 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
 
   const blackboard = {
     mode,
+    planIntent: plan.intentLabel,
+    plannedTracks: Array.from(plan.tracks),
     isHeadToHeadCompare: explicitPeers.length > 0,
     comparedPeers: explicitPeers.map(p => `${p.name}(${p.thscode})`),
     targetThscode,

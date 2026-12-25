@@ -258,7 +258,9 @@ export class ResearchHarness {
               thread.messages.push({
                 role: 'user',
                 _pinned: true,
-                content: `【系统并行预处理黑板（已全部核验并归档至证据台账，严禁篡改数值或重复调同类工具）】\n${JSON.stringify(bbRes.blackboard)}\n\n请基于以上核验数据，输出顶级买方深度的严格 JSON 报告（直接当结论的 headline、priceInHeadline、hiddenFindings、forwardScenario、technicalView 等全部填实）。`
+                content: `【系统已按问题动态规划并核验的初始黑板（已归档至证据台账，严禁篡改数值或重复调已查过的同类工具）】\n${JSON.stringify(bbRes.blackboard)}\n\n自主补查决策指引：
+- 如果以上黑板数据已经足够回答用户的核心问题，请直接输出最终的严格 JSON 买方简报（不要无意义调工具浪费时间）；
+- 如果你在分析中发现黑板里尚未覆盖的关键缺口（例如用户问到了具体行业事件、大单催化、宏观景气 EDB、同业对比、机构调研或需查证财报/公告原文细节），请先自主调用 1–2 个补充工具核验，然后再产出最终 JSON 简报！`
               });
               this.store.saveCheckpoint(thread, '并行研究黑板与确定性估值就绪');
             }
@@ -583,8 +585,9 @@ export class ResearchHarness {
         }
       }
 
-      const isInitialWithBlackboard = Boolean(thread.blackboard) && thread.telemetry.llmCalls === 0;
-      const allowTools = !isInitialWithBlackboard && thread.telemetry.steps < rules.maxSteps - 1 && loopToolRounds < 2;
+      // Plan A: Allow 1 autonomous supplemental tool-call round even after dynamic Blackboard so the model can fill real evidence gaps!
+      const maxToolRoundsThisRun = (thread.blackboard && !isFollowUp) ? 1 : 2;
+      const allowTools = thread.telemetry.steps < rules.maxSteps - 1 && loopToolRounds < maxToolRoundsThisRun;
       const reasoningEffort = thread.mode === 'deep' && !isFollowUp ? 'medium' : 'low';
 
       let llmRes;

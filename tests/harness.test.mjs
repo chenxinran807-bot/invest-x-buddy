@@ -11,7 +11,7 @@ import { LiveToolRegistry } from '../server/engine/toolRegistry.mjs';
 import { analyzeTradesAgainstBars } from '../server/engine/tradeReview.mjs';
 import { routeArchetype } from '../server/engine/archetypeRouter.mjs';
 import { computeValuationModel, scanAnomalies, toNumInYi, extractIfindCapitalFlow } from '../server/engine/quantEngine.mjs';
-import { extractTargetCandidates } from '../server/engine/researchBoard.mjs';
+import { extractTargetCandidates, planResearchTracks } from '../server/engine/researchBoard.mjs';
 import { runCriticVerification } from '../server/engine/critic.mjs';
 import { compactMessages } from '../server/engine/context.mjs';
 import { formatReportLabel } from '../server/providers/fuyao.mjs';
@@ -435,4 +435,23 @@ test('11. 原生 Agent Steer：运行中途插话引导可安全中止旧生成�
   } finally {
     cleanup();
   }
+});
+
+test('12. 方案 A 动态规划：不同问题意图动态决定不同数据源组合，不再写死 9 项', () => {
+  const pFlow = planResearchTracks({ goal: '寒武纪最近主力资金和走势强不强', mode: 'fast' });
+  const pEvent = planResearchTracks({ goal: 'AI制药大单对药明康德有什么影响', mode: 'fast' });
+  const pVal = planResearchTracks({ goal: '昭衍新药扣非利润和估值贵不贵', mode: 'fast' });
+  const pDeep = planResearchTracks({ goal: '深度研究药明康德', mode: 'deep' });
+
+  assert.equal(pFlow.intentLabel, '行情走势与资金面聚焦');
+  assert.ok(pFlow.tracks.has('kline') && pFlow.tracks.has('capitalFlow') && !pFlow.tracks.has('multiFin'));
+  assert.equal(pFlow.plannedCount, 4);
+
+  assert.equal(pEvent.intentLabel, '事件催化与故事推演');
+  assert.ok(pEvent.tracks.has('recentNews') && pEvent.tracks.has('institutionalResearch') && !pEvent.tracks.has('kline'));
+
+  assert.equal(pVal.intentLabel, '基本面估值与财报排雷');
+  assert.ok(pVal.tracks.has('multiFin') && pVal.tracks.has('valuation') && !pVal.tracks.has('capitalFlow'));
+
+  assert.ok(pDeep.plannedCount > pFlow.plannedCount, '深研规划项数应多于聚焦快研');
 });
