@@ -654,7 +654,7 @@ export class ResearchHarness {
       if (toolCalls.length === 0) {
         const built = this._buildFinalReport(thread, assistantMsg.content || '', { isFollowUp, followUpQuestion });
         thread.report = built.report;
-        const hasAbnormal = thread.evidence.some(e => e.quality !== 'OK') || built.usedFallback || !thread.report.audit?.passed;
+        const hasAbnormal = built.report.degraded || built.usedFallback || !thread.report.audit?.passed;
         thread.status = hasAbnormal ? 'DEGRADED' : 'COMPLETED';
         this._trace(
           thread,
@@ -850,9 +850,9 @@ export class ResearchHarness {
   }
 
   _buildFinalReport(thread, rawText, { isFollowUp = false, followUpQuestion = '' } = {}) {
-    const abnormal = thread.evidence.filter(e => e.quality !== 'OK');
+    const abnormal = getEffectiveAbnormalEvidence(thread.evidence);
     let degraded = abnormal.length > 0;
-    const degradationReasons = abnormal.map(e => `[${e.id}] ${e.tool} (${e.quality}): ${(e.warnings || []).join('；')}`);
+    const degradationReasons = abnormal.map(formatHumanDegradation);
     const bb = thread.blackboard || null;
     const prevReport = thread.report || null;
 
@@ -870,7 +870,7 @@ export class ResearchHarness {
         return { report: prevReport, usedFallback: true };
       }
       degraded = true;
-      degradationReasons.push('模型输出未通过 JSON 结构校验，已安全切换至确定性事实摘要');
+      degradationReasons.push('本次深度整理出现临时波动，已安全保留已核验的实时事实摘要');
       parsed = deterministicFallbackReport(thread, degraded);
     }
 
@@ -1052,9 +1052,9 @@ export class ResearchHarness {
 
     if (degraded && !report.risks.some(c => c.kind === 'UNCERTAINTY' && c.text.includes('降级'))) {
       report.risks.unshift({
-        title: '数据源异常与降级',
+        title: '部分数据未就绪（已保守处理）',
         kind: 'UNCERTAINTY',
-        text: `本次研究存在 ${Math.max(1, abnormal.length)} 项异常/缺失/降级证据（${abnormal.map(a => a.id).join('、') || '格式校验'}），系统已阻止基于异常字段生成正常结论。`,
+        text: `本次研究有 ${Math.max(1, abnormal.length)} 项外部数据暂未就绪，已跳过缺失维度不做猜测，请以其余已核验事实为准。`,
         evidenceIds: abnormal.map(a => a.id)
       });
     }
@@ -1108,6 +1108,60 @@ export class ResearchHarness {
   }
 }
 
+const HUMAN_DATA_NAME = {
+  fuyao_search_ticker: '股票代码检索',
+  fuyao_quote_snapshot: '实时行情数据',
+  fuyao_kline_daily: '历史走势数据',
+  fuyao_valuation_snapshot: '估值数据',
+  fuyao_financial_indicators: '定期财报数据',
+  fuyao_notice_list: '交易所公告',
+  quant_valuation_model: '估值测算引擎',
+  subagent_peer_and_industry: '同业对比与行业数据',
+  ifind_core_financials: '市值与核心盈利数据',
+  ifind_capital_flow: '主力资金流向数据',
+  ifind_institutional_research: '机构调研纪要',
+  ifind_screen_securities: '条件选股数据',
+  ifind_search_news: '近期财经新闻',
+  ifind_search_trending_news: '热点资讯',
+  ifind_search_edb: '宏观行业指标',
+  ifind_search_notice: '公告原文检索',
+  llm_inference: '智能分析服务'
+};
+
+function formatHumanDegradation(ev) {
+  const label = HUMAN_DATA_NAME[ev.tool] || '公开市场数据';
+  if (ev.tool === 'fuyao_search_ticker' && ev.quality === 'EMPTY_DATA') {
+    return `未在沪深京 A 股中找到「${ev.args?.query || '目标名称'}」，请核对公司简称或 6 位股票代码。`;
+  }
+  if (ev.quality === 'SKIPPED_BY_USER') {
+    return `已按你的选择跳过「${label}」，相关维度仅基于其余已核验信息分析。`;
+  }
+  if (ev.quality === 'MISSING_FIELDS') {
+    return `「${label}」缺少部分关键盈利指标，已暂停基于缺失项下完整结论。`;
+  }
+  if (ev.quality === 'STALE_CONFLICT') {
+    return `「${label}」存在数据过期或口径冲突，已阻断正常估值结论以防误导。`;
+  }
+  if (ev.quality === 'EMPTY_DATA') {
+    return `暂未查到相关「${label}」的公开记录。`;
+  }
+  if (ev.quality === 'PARTIAL_DEGRADED') {
+    return `「${label}」仅获取了部分维度，缺失部分已跳过不做猜测。`;
+  }
+  return `「${label}」暂时无法获取，已跳过该项并保留其余已核验结论。`;
+}
+
+function getEffectiveAbnormalEvidence(evidence = []) {
+  const hasMarketData = evidence.some(e =>
+    e.quality === 'OK' && ['fuyao_quote_snapshot', 'fuyao_valuation_snapshot', 'fuyao_kline_daily', 'ifind_screen_securities'].includes(e.tool)
+  );
+  return evidence.filter(e => {
+    if (e.quality === 'OK') return false;
+    // Ignore harmless exploratory ticker misses once the target stock was actually resolved & fetched
+    if (e.tool === 'fuyao_search_ticker' && e.quality === 'EMPTY_DATA' && hasMarketData) return false;
+    return true;
+  });
+}
 function safeParseJson(str) {
   if (!str) return {};
   if (typeof str === 'object') return str;

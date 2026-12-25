@@ -376,7 +376,11 @@ export class LiveToolRegistry {
 
       if (quality === 'OK' && Array.isArray(res.raw?.items) && res.raw.items.length === 0) {
         quality = 'EMPTY_DATA';
-        warnings.push('上游返回空数据集（items=[]），请确认标的或报告期是否存在数据');
+        warnings.push(
+          name === 'fuyao_search_ticker'
+            ? `未在 A 股列表中找到「${args?.query || '该名称'}」，请核对公司简称或 6 位代码`
+            : '暂未查到相关公开数据记录'
+        );
       }
 
       return {

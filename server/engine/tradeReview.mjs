@@ -442,7 +442,7 @@ export async function runTradeReview({ trades = ANONYMOUS_SAMPLE_TRADES, rawText
   const metrics = analyzeTradesAgainstBars(cleanTrades, barsByCode);
   const failedEvidence = evidence.filter(e => e.quality !== 'OK');
   const degraded = failedEvidence.length > 0;
-  const degradationReasons = failedEvidence.map(e => `[${e.id}] ${e.warnings?.[0] || '历史行情缺失'}`);
+  const degradationReasons = failedEvidence.map(() => '部分标的近 1 年历史行情暂时无法获取');
 
   const matchedCount = metrics.tradeDiagnostics.filter(d => d.matchedDate != null).length;
   let disciplineAdvice = [];

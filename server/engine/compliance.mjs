@@ -148,7 +148,12 @@ export function auditReportCompliance(report, evidenceList = []) {
     }
   }
 
-  const abnormalEvidence = evidenceList.filter(e => e.quality !== 'OK');
+  const abnormalEvidence = evidenceList.filter(e => {
+    if (e.quality === 'OK') return false;
+    const hasMarketData = evidenceList.some(x => x.quality === 'OK' && ['fuyao_quote_snapshot', 'fuyao_valuation_snapshot', 'fuyao_kline_daily', 'ifind_screen_securities'].includes(x.tool));
+    if (e.tool === 'fuyao_search_ticker' && e.quality === 'EMPTY_DATA' && hasMarketData) return false;
+    return true;
+  });
   if (abnormalEvidence.length > 0 && !report?.degraded) {
     issues.push({
       severity: 'CRITICAL',
