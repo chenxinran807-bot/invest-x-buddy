@@ -1201,12 +1201,12 @@ function renderArtifact() {
   const blufHtml = (drivers.length || risks.length)
     ? `<div class="bluf-grid">
         <div class="bluf-box">
-          <h4><span class="dot-bull"></span>核心驱动逻辑</h4>
-          <ul class="bluf-list">${drivers.map(renderBlufCard).join('') || '<li class="micro">暂无</li>'}</ul>
+          <h4><span class="dot-bull"></span>看好理由</h4>
+          <ul class="bluf-list">${drivers.slice(0, 3).map(renderBlufCard).join('') || '<li class="micro">暂无</li>'}</ul>
         </div>
         <div class="bluf-box">
-          <h4><span class="dot-bear"></span>风险预警</h4>
-          <ul class="bluf-list">${risks.map(renderBlufCard).join('') || '<li class="micro">暂无</li>'}</ul>
+          <h4><span class="dot-bear"></span>要防的坑</h4>
+          <ul class="bluf-list">${risks.slice(0, 3).map(renderBlufCard).join('') || '<li class="micro">暂无</li>'}</ul>
         </div>
       </div>`
     : '';
@@ -1254,43 +1254,56 @@ function renderArtifact() {
       ` : ''}`
     : '';
 
-  const technicalSectionHtml = (rep.technicalView || rep.chart)
-    ? `${rep.chart ? renderKlineChart(rep.chart) : ''}
-       ${rep.technicalView ? `<div class="analysis-card" style="margin-bottom:12px;">
-         <div class="item-meta-row" style="margin-bottom:2px;">
-           <div class="item-meta-left"><strong>走势结构与主力资金</strong> <span class="badge badge-muted">${escapeHtml(rep.technicalView.trendStatus || tech?.trend_grade || '观察')}</span></div>
-           <div class="item-meta-right">${citesHtml(rep.technicalView.evidenceIds)}</div>
-         </div>
-         <div class="analysis-row"><strong>资金流向：</strong>${escapeHtml(fmtNumText(rep.technicalView.capitalFlow || cf?.flowVerdict || ''))}</div>
-         <div class="analysis-row"><strong>延续强势：</strong>${escapeHtml(rep.technicalView.keepStrongCondition || '')}</div>
-         <div class="analysis-row"><strong>转弱警惕：</strong>${escapeHtml(rep.technicalView.turnWeakCondition || '')}</div>
-         ${techStripHtml}
-       </div>` : (techStripHtml ? `<div style="margin-bottom:12px;">${techStripHtml}</div>` : '')}`
+  // Fold technical K-line + capital flow into a clean L2 drawer (auto-open ONLY if user explicitly asked about technicals/capital flow)
+  const asksTechExplicit = /(走势|技术|均线|主力|资金|抄底|K线|量价|波段)/.test(t.goal || '');
+  const techPreviewParts = [];
+  if (rep.technicalView?.trendStatus || tech?.trend_grade) techPreviewParts.push(rep.technicalView?.trendStatus || tech.trend_grade);
+  if (cf?.net5dYi != null) techPreviewParts.push(`5日主力 ${cf.net5dYi >= 0 ? `+${cf.net5dYi}` : `−${Math.abs(cf.net5dYi)}`}亿`);
+  const l2TechDrawer = (rep.technicalView || rep.chart)
+    ? `<details class="l2-drawer" ${asksTechExplicit ? 'open' : ''}>
+        <summary>
+          <span>走势图与主力资金</span>
+          <span class="l2-summary-right"><span class="l2-preview">${escapeHtml(techPreviewParts.join(' · ') || '展开看图')}</span></span>
+        </summary>
+        <div class="l2-body">
+          ${rep.chart ? renderKlineChart(rep.chart) : ''}
+          ${rep.technicalView ? `<div class="analysis-card" style="margin-bottom:4px;">
+            <div class="item-meta-row" style="margin-bottom:2px;">
+              <div class="item-meta-left"><strong>资金与趋势解读</strong> <span class="badge badge-muted">${escapeHtml(rep.technicalView.trendStatus || tech?.trend_grade || '观察')}</span></div>
+              <div class="item-meta-right">${citesHtml(rep.technicalView.evidenceIds)}</div>
+            </div>
+            <div class="analysis-row"><strong>大资金态度：</strong>${escapeHtml(fmtNumText(rep.technicalView.capitalFlow || cf?.flowVerdict || ''))}</div>
+            <div class="analysis-row"><strong>走强条件：</strong>${escapeHtml(rep.technicalView.keepStrongCondition || '')}</div>
+            <div class="analysis-row"><strong>转弱警惕：</strong>${escapeHtml(rep.technicalView.turnWeakCondition || '')}</div>
+            ${techStripHtml}
+          </div>` : (techStripHtml ? `<div>${techStripHtml}</div>` : '')}
+        </div>
+      </details>`
     : '';
 
-  // L2 Drawer A: Interactive Valuation Sandbox + Forward Scenario
+  // L2 Drawer A: Interactive Valuation Sandbox + Forward Scenario (collapsed by default so casual investors aren't overwhelmed!)
   const vm = rep.valuationModel;
   const baseSc = vm?.scenarios?.[1];
   const l2ValPreview = baseSc
     ? `中性 ${baseSc.upsidePct >= 0 ? `+${baseSc.upsidePct}%` : `−${Math.abs(baseSc.upsidePct)}%`} · 远期PE ${baseSc.impliedPe3y ?? '—'}x`
-    : '展开测算';
-  const desktopOpen = window.innerWidth >= 1024 ? 'open' : '';
+    : '自己调假设测算';
+  const asksValExplicit = /(估值|市盈率|PE|贵不贵|便宜|Price-?in|测算|空间)/i.test(t.goal || '');
   const l2ValuationDrawer = (vm?.available || rep.forwardScenario)
-    ? `<details class="l2-drawer" ${desktopOpen}>
+    ? `<details class="l2-drawer" ${asksValExplicit ? 'open' : ''}>
         <summary>
-          <span>估值沙盘与未来 1–3 年情景推演</span>
+          <span>自己算贵不贵（交互估值沙盘）</span>
           <span class="l2-summary-right"><span class="l2-preview">${escapeHtml(l2ValPreview)}</span></span>
         </summary>
         <div class="l2-body">
           ${renderValuationSandboxHtml(rep, t.id)}
           ${rep.forwardScenario ? `<div class="analysis-card" style="margin-top:12px;">
             <div class="item-meta-row" style="margin-bottom:2px;">
-              <div class="item-meta-left"><strong>远期基本面核心因子</strong> ${kindTagHtml('INFERENCE')}</div>
+              <div class="item-meta-left"><strong>未来 1–3 年故事兑现推演</strong> ${kindTagHtml('INFERENCE')}</div>
               <div class="item-meta-right">${citesHtml(rep.forwardScenario.evidenceIds)}</div>
             </div>
-            <div class="analysis-row"><strong>核心因子：</strong>${escapeHtml(rep.forwardScenario.coreFactor || '')}</div>
+            <div class="analysis-row"><strong>核心胜负手：</strong>${escapeHtml(rep.forwardScenario.coreFactor || '')}</div>
             <div class="analysis-row"><strong>情景推演：</strong>${escapeHtml(fmtNumText(rep.forwardScenario.quantEstimate || ''))}</div>
-            ${rep.forwardScenario.keyMilestones ? `<div class="analysis-row"><strong>硬验证指标：</strong>${escapeHtml(rep.forwardScenario.keyMilestones)}</div>` : ''}
+            ${rep.forwardScenario.keyMilestones ? `<div class="analysis-row"><strong>盯盘信号：</strong>${escapeHtml(rep.forwardScenario.keyMilestones)}</div>` : ''}
           </div>` : ''}
         </div>
       </details>`
@@ -1325,18 +1338,6 @@ function renderArtifact() {
   const finPreviewParts = [];
   if (rep.financialTrend?.rows?.length) finPreviewParts.push(`${rep.financialTrend.rows.length}期财报`);
   if (rep.peerTable?.rows?.length) finPreviewParts.push(`${rep.peerTable.rows.length}家同业对比`);
-  const l2FinPeerDrawer = (finTrendHtml || peerHtml)
-    ? `<details class="l2-drawer" ${rep.peerTable?.rows?.length && /对比|vs|PK|筛选|找出|选出|帮我找|ROE|大于|小于/i.test(t.goal || '') ? 'open' : ''}>
-        <summary>
-          <span>多期财报体检与同业对比</span>
-          <span class="l2-summary-right"><span class="l2-preview">${escapeHtml(finPreviewParts.join(' · '))}</span></span>
-        </summary>
-        <div class="l2-body">
-          ${peerHtml}
-          ${finTrendHtml}
-        </div>
-      </details>`
-    : '';
 
   // L2 Drawer C: Core Gaps + Logic Chain + Event Timeline
   const alphaHtml = rep.alphaVerifications?.length
@@ -1454,6 +1455,23 @@ function renderArtifact() {
       </div>`
     : '';
 
+  // Screening / Head-to-Head Compare: show peerTable prominently in L1; otherwise keep heavy financial & technical details cleanly folded in L2!
+  const isCompareOrScreen = Boolean(rep.peerTable?.rows?.length && /对比|vs|PK|筛选|找出|选出|帮我找|ROE|大于|小于/i.test(t.goal || ''));
+  const l2FinPeerDrawer = (finTrendHtml || (!isCompareOrScreen && peerHtml) || hiddenHtml || kpiHtml)
+    ? `<details class="l2-drawer">
+        <summary>
+          <span>财报体检、关键指标与同业数据</span>
+          <span class="l2-summary-right"><span class="l2-preview">${escapeHtml(finPreviewParts.join(' · ') || '展开核验')}</span></span>
+        </summary>
+        <div class="l2-body">
+          ${kpiHtml}
+          ${hiddenHtml}
+          ${!isCompareOrScreen ? peerHtml : ''}
+          ${finTrendHtml}
+        </div>
+      </details>`
+    : '';
+
   box.innerHTML = `
     ${followupHtml}
     ${compHtml}
@@ -1462,18 +1480,15 @@ function renderArtifact() {
     <h3 class="report-headline">${escapeHtml(rep.headline)}</h3>
     ${stampHtml}
     ${storyHtml}
-    ${regimeHtml}
     ${priceInHtml}
-    ${rep.summary ? `<p class="report-summary">${escapeHtml(rep.summary)}</p>` : ''}
-    ${kpiHtml}
+    ${isCompareOrScreen ? peerHtml : ''}
     ${blufHtml}
-    ${hiddenHtml}
-    ${technicalSectionHtml}
+    ${l2TechDrawer}
     ${l2ValuationDrawer}
     ${l2FinPeerDrawer}
     ${l2DeepDrawer}
     ${criticHtml}
-    <div class="memo-footer-note">风险提示：划选上方文字可自动引用追问；远期情景测算与技术观察位均为公开数据客观分析，不构成确定性涨跌预测、收益承诺或买卖建议。</div>
+    <div class="memo-footer-note">提示：划选上方任意文字可自动引用追问；所有情景测算与观察条件均基于公开数据，不构成涨跌预测或买卖建议。</div>
   `;
 
   box.querySelectorAll('[data-cite]').forEach(n => { n.onclick = () => focusEvidence(n.dataset.cite); });
