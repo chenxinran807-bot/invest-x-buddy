@@ -91,9 +91,12 @@ html, body {
   border: 1px solid var(--line); background: var(--surface); color: var(--ink-2);
   height: 34px; padding: 0 11px; border-radius: 8px;
   font-size: 12px; font-weight: 500; cursor: pointer;
-  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap;
   transition: border-color 0.14s, color 0.14s, background 0.14s;
 }
+.icon-only-btn { width: 34px; padding: 0; }
+.ui-ico { width: 15px; height: 15px; flex-shrink: 0; display: block; }
+.nav-svg { width: 20px; height: 20px; display: block; }
 .icon-btn:hover { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
 .icon-btn.active { background: var(--accent); color: #FFF; border-color: var(--accent); }
 .desktop-only { display: inline-flex; }
