@@ -18,7 +18,8 @@ export async function callLLM({
   maxTokens = 16000,
   reasoningEffort = null,
   jsonMode = false,
-  apiKeyOverride = ''
+  apiKeyOverride = '',
+  signal = null
 }) {
   const apiKey = apiKeyOverride || CONFIG.llmApiKey;
   if (!apiKey) {
@@ -63,8 +64,15 @@ export async function callLLM({
 
   let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (signal?.aborted) {
+      const abortErr = new Error('ABORTED_BY_STEER');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     const t0 = Date.now();
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (signal) signal.addEventListener('abort', onExternalAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), 110000);
     try {
       const res = await fetch(`${CONFIG.llmBaseUrl}/chat/completions`, {
@@ -74,10 +82,11 @@ export async function callLLM({
         signal: controller.signal
       });
       clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onExternalAbort);
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         const errMsg = redactSecrets(`LLM HTTP ${res.status}: ${data?.error?.message || res.statusText}`, apiKey);
-        if (attempt === 0 && (res.status === 429 || res.status >= 500)) {
+        if (attempt === 0 && (res.status === 429 || res.status >= 500) && !signal?.aborted) {
           await new Promise(r => setTimeout(r, 900));
           continue;
         }
@@ -97,6 +106,12 @@ export async function callLLM({
       };
     } catch (err) {
       clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onExternalAbort);
+      if (signal?.aborted) {
+        const abortErr = new Error('ABORTED_BY_STEER');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
       lastErr = new Error(redactSecrets(err.message || 'LLM 请求异常', apiKey));
       if (attempt === 0 && /abort|timeout|network|ECONNRESET|fetch failed/i.test(lastErr.message)) {
         await new Promise(r => setTimeout(r, 700));

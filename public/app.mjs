@@ -372,11 +372,14 @@ function renderRunState() {
   const st = state.activeThread?.status || 'IDLE';
   const running = isRunningStatus(st);
   const stoppable = ['PLANNING', 'EXECUTING', 'AWAITING_APPROVAL'].includes(st);
-  // Swap Send and Stop buttons cleanly so mobile composer never crowds
-  $('runBtn').disabled = running;
-  $('runBtn').classList.toggle('hidden', stoppable);
+  const hasDraft = Boolean(($('goalInput')?.value || '').trim());
+  // Native Steer UX: while running, empty input shows Stop; typing text immediately reveals Send (↑) to steer mid-run!
+  const showSend = !stoppable || hasDraft;
+  $('runBtn').disabled = false;
+  $('runBtn').classList.toggle('hidden', !showSend);
+  $('runBtn').title = stoppable ? '实时插话引导（Steer）' : '发送';
   $('stopBtn').disabled = !stoppable;
-  $('stopBtn').classList.toggle('hidden', !stoppable);
+  $('stopBtn').classList.toggle('hidden', showSend);
 }
 
 function renderThreads() {
@@ -1687,15 +1690,18 @@ $('runBtn').onclick = () => {
     ? `关于引用片段「${state.quotedText}」，请进一步分析：${txt}`
     : txt;
   const switchNew = looksLikeNewStockSwitch(txt, state.activeThread?.report);
+  const running = isRunningStatus(state.activeThread?.status);
   state.quotedText = '';
   renderComposerAssist();
-  if (state.activeThread?.report && !switchNew) {
+  if (state.activeThread && (state.activeThread.report || running) && !switchNew) {
+    if (running) showToast('已实时插话引导（Steer），正在转向新焦点...');
     sendFollowUp(fullPrompt);
   } else {
     if (switchNew) showToast('识别到新标的，已自动开启新研究');
     startResearch(fullPrompt);
   }
 };
+$('goalInput').oninput = () => renderRunState();
 $('goalInput').onkeydown = e => { if (e.key === 'Enter') $('runBtn').click(); };
 
 $('clearQuoteBtn').onclick = () => {

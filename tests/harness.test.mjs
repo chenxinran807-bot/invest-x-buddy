@@ -384,3 +384,55 @@ test('10. Iteration 2 边界保护：口语前缀提取、超期交易绝不错�
   assert.equal(audited.qaHistory[0].question, '能不能建议抄底强烈推荐？', '不得篡改用户原提问');
   assert.ok(!/建议止损|目标价必达/.test(audited.qaHistory[0].answer));
 });
+
+test('11. 原生 Agent Steer：运行中途插话引导可安全中止旧生成并立即转向新焦点', async () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    const tools = makeStubTools();
+    let calls = 0;
+    const mockLLM = async ({ signal }) => {
+      calls += 1;
+      if (calls === 1) {
+        // Simulate a slow in-flight LLM call that listens for Steer abort
+        await new Promise((resolve, reject) => {
+          const t = setTimeout(resolve, 4000);
+          signal?.addEventListener('abort', () => {
+            clearTimeout(t);
+            const e = new Error('ABORTED_BY_STEER');
+            e.name = 'AbortError';
+            reject(e);
+          }, { once: true });
+        });
+      }
+      return {
+        message: {
+          role: 'assistant',
+          content: JSON.stringify({
+            headline: 'AI制药大单催化已纳入药明康德核心故事',
+            targetThscode: '603259.SH',
+            targetName: '药明康德',
+            followupAnswer: 'AI制药湿实验资源采购对头部一体化CRO形成直接订单催化。',
+            summary: '已按实时插话引导切换焦点。',
+            drivers: [{ title: 'AI制药催化', kind: 'INFERENCE', text: '头部CRO具备湿实验规模优势', evidenceIds: [] }],
+            risks: [],
+            logicChain: [{ stage: '插话转向', kind: 'INFERENCE', text: '聚焦AI制药催化', evidenceIds: [] }]
+          })
+        },
+        usage: { prompt_tokens: 150, completion_tokens: 90, total_tokens: 240 },
+        latencyMs: 30, estCostCny: 0.002
+      };
+    };
+
+    const harness = new ResearchHarness({ store, toolRegistry: tools, llmCaller: mockLLM });
+    const started = await harness.startResearch({ goal: '分析药明康德', asyncRun: true });
+    assert.equal(started.status, 'EXECUTING');
+
+    // Immediately Steer mid-run without throwing 409!
+    const steered = await harness.followUp({ threadId: started.id, question: 'ai制药没有影响吗?', asyncRun: false });
+    assert.equal(steered.status, 'COMPLETED');
+    assert.ok(steered.report?.followupAnswer?.includes('AI制药'));
+    assert.ok(steered.trace.some(tr => tr.type === 'STEER'), '应记录 STEER 追踪日志');
+  } finally {
+    cleanup();
+  }
+});

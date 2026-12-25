@@ -117,29 +117,66 @@ export class ResearchHarness {
     this.llmCaller = llmCaller;
     this.enableBlackboard = enableBlackboard !== null ? Boolean(enableBlackboard) : llmCaller === callLLM;
     this.stopSignals = new Set();
-    // Map<threadId, runToken> for generation-safe concurrency isolation (never unlocked early by requestStop)
+    // Map<threadId, { token, controller }> for generation-safe concurrency + instant mid-run Steer!
     this.runningThreads = new Map();
     this._runSeq = 0;
   }
 
   _beginRun(threadId) {
+    const prev = this.runningThreads.get(threadId);
+    if (prev?.controller) {
+      try { prev.controller.abort(); } catch {}
+    }
     const token = ++this._runSeq;
-    this.runningThreads.set(threadId, token);
-    return token;
+    const controller = new AbortController();
+    this.runningThreads.set(threadId, { token, controller });
+    return { token, controller };
   }
 
   _endRun(threadId, token) {
-    if (this.runningThreads.get(threadId) === token) {
+    const cur = this.runningThreads.get(threadId);
+    if (cur && cur.token === token) {
       this.runningThreads.delete(threadId);
     }
   }
 
   _isCurrentRun(threadId, token) {
-    return this.runningThreads.get(threadId) === token;
+    return this.runningThreads.get(threadId)?.token === token;
+  }
+
+  /**
+   * Ensure messages end on a clean OpenAI protocol boundary before appending a steer/follow-up user turn
+   * (drops any dangling incomplete assistant(tool_calls) + partial tool responses from an interrupted run).
+   */
+  _cleanTrailingToolChain(messages = []) {
+    while (messages.length > 1) {
+      const last = messages[messages.length - 1];
+      if (last.role === 'assistant' && Array.isArray(last.tool_calls) && last.tool_calls.length > 0) {
+        messages.pop();
+        continue;
+      }
+      if (last.role === 'tool') {
+        // Walk back to see if all tool_calls of the preceding assistant turn were answered
+        let aIdx = messages.length - 1;
+        while (aIdx >= 0 && messages[aIdx].role === 'tool') aIdx -= 1;
+        const asst = messages[aIdx];
+        const expected = Array.isArray(asst?.tool_calls) ? asst.tool_calls.length : 0;
+        const actual = messages.length - 1 - aIdx;
+        if (!asst || actual < expected) {
+          messages.splice(Math.max(1, aIdx));
+          continue;
+        }
+      }
+      break;
+    }
   }
 
   requestStop(threadId) {
     this.stopSignals.add(threadId);
+    const active = this.runningThreads.get(threadId);
+    if (active?.controller) {
+      try { active.controller.abort(); } catch {}
+    }
     const thread = this.store.getThread(threadId);
     if (thread && ['PLANNING', 'EXECUTING', 'AWAITING_APPROVAL'].includes(thread.status)) {
       thread.status = 'STOPPED';
@@ -195,7 +232,7 @@ export class ResearchHarness {
     this.store.saveCheckpoint(thread, '初始化与记忆注入完成');
 
     const runPipeline = async () => {
-      const runToken = this._beginRun(thread.id);
+      const { token: runToken, controller } = this._beginRun(thread.id);
       try {
         if (this.enableBlackboard && mergedRules.maxSteps > 2) {
           try {
@@ -204,7 +241,9 @@ export class ResearchHarness {
               goal: cleanGoal,
               mode: cleanMode,
               faultMode,
-              onProgress: () => this.store.saveThread(thread)
+              onProgress: () => {
+                if (this._isCurrentRun(thread.id, runToken)) this.store.saveThread(thread);
+              }
             });
             if (!this._isCurrentRun(thread.id, runToken) || this.stopSignals.has(thread.id)) {
               return thread;
@@ -224,10 +263,11 @@ export class ResearchHarness {
               this.store.saveCheckpoint(thread, '并行研究黑板与确定性估值就绪');
             }
           } catch (err) {
+            if (!this._isCurrentRun(thread.id, runToken)) return thread;
             this._trace(thread, 'BLACKBOARD_FALLBACK', `并行黑板预加载未命中，回退自主 Agent Loop：${err.message}`);
           }
         }
-        return await this._runLoop(thread, { apiKeyOverride, runToken });
+        return await this._runLoop(thread, { apiKeyOverride, runToken, signal: controller.signal });
       } finally {
         this._endRun(thread.id, runToken);
       }
@@ -251,11 +291,6 @@ export class ResearchHarness {
       err.statusCode = 404;
       throw err;
     }
-    if (this.runningThreads.has(threadId) || thread.status === 'EXECUTING') {
-      const err = new Error('当前研究正在执行中，请等待本轮完成或先点击停止');
-      err.statusCode = 409;
-      throw err;
-    }
     const cleanQ = String(question || '').trim().slice(0, 1000);
     if (!cleanQ) {
       const err = new Error('追问内容不能为空');
@@ -263,9 +298,14 @@ export class ResearchHarness {
       throw err;
     }
 
+    // Native Mid-Run Steer: if currently running, abort in-flight generation cleanly, preserve all gathered evidence, and steer immediately!
+    const wasRunning = this.runningThreads.has(threadId) || thread.status === 'EXECUTING' || thread.status === 'PLANNING';
+    const { token: runToken, controller } = this._beginRun(threadId);
+
     if (faultMode) thread.faultMode = faultMode;
     this.stopSignals.delete(threadId);
     thread.pendingApproval = null;
+    this._cleanTrailingToolChain(thread.messages);
 
     const compliance = evaluateGoalCompliance(cleanQ);
     if (compliance.reframed) {
@@ -281,21 +321,24 @@ export class ResearchHarness {
     };
 
     thread.narrative = thread.narrative || [];
-    thread.narrative.push({ type: 'user', ts: new Date().toISOString(), text: `补充查证：${cleanQ}` });
+    thread.narrative.push({
+      type: wasRunning ? 'note' : 'user',
+      ts: new Date().toISOString(),
+      text: wasRunning ? `收到你的实时插话引导，立即转向：${cleanQ}` : `补充查证：${cleanQ}`
+    });
     thread.messages.push({
       role: 'user',
       content: compliance.reframed
-        ? `【合规框架强制生效】用户追问触及合规红线，请在客观边界内补调必要工具核验，按既有 JSON 格式输出完整报告并在 followupAnswer 中直答追问。原始问题：<<<${cleanQ}>>>`
-        : `基于本线程已有黑板与证据，针对以下补充追问决定是否需要追加调用工具（如核验公告原文调用 ifind_search_notice，核验机构调研调用 ifind_institutional_research，重算估值调用 quant_valuation_model），并按既有 JSON 格式输出更新后的完整报告（务必在 followupAnswer 中用 2-4 句话直接回答该追问）：${cleanQ}`
+        ? `【合规框架强制生效】用户${wasRunning ? '实时插话引导' : '追问'}触及合规红线，请在客观边界内补调必要工具核验，按既有 JSON 格式输出完整报告并在 followupAnswer 中直答：<<<${cleanQ}>>>`
+        : `【${wasRunning ? '用户实时插话引导（Steer）' : '补充追问'}】基于本线程已有黑板与证据，请围绕以下焦点决定是否追加调用工具（如查近期新闻调用 ifind_search_trending_news，查机构调研调用 ifind_institutional_research，查公告原文调用 ifind_search_notice，重算估值调用 quant_valuation_model），并按既有 JSON 格式输出更新后的完整报告（务必在 followupAnswer 中用 2-4 句话直答该问题）：${cleanQ}`
     });
     thread.status = 'EXECUTING';
-    this._trace(thread, 'FOLLOW_UP', `收到线程内补充查证：「${cleanQ.slice(0, 60)}」`);
-    this.store.saveCheckpoint(thread, `追问起点: ${cleanQ.slice(0, 14)}`);
+    this._trace(thread, wasRunning ? 'STEER' : 'FOLLOW_UP', `${wasRunning ? '实时插话引导（Steer）已接管' : '收到线程内补充查证'}：「${cleanQ.slice(0, 60)}」`);
+    this.store.saveCheckpoint(thread, `${wasRunning ? '插话转向' : '追问起点'}: ${cleanQ.slice(0, 14)}`);
 
     const exec = async () => {
-      const runToken = this._beginRun(threadId);
       try {
-        return await this._runLoop(thread, { apiKeyOverride, isFollowUp: true, followUpQuestion: cleanQ, runToken, roundStartSteps });
+        return await this._runLoop(thread, { apiKeyOverride, isFollowUp: true, followUpQuestion: cleanQ, runToken, roundStartSteps, signal: controller.signal });
       } finally {
         this._endRun(threadId, runToken);
       }
@@ -303,6 +346,7 @@ export class ResearchHarness {
 
     if (asyncRun) {
       exec().catch(err => {
+        if (!this._isCurrentRun(threadId, runToken)) return;
         thread.status = 'DEGRADED';
         this._trace(thread, 'RUNTIME_ERROR', `追问执行异常：${err.message}`);
         this.store.saveThread(thread);
@@ -334,7 +378,7 @@ export class ResearchHarness {
     }
 
     const continueWork = async () => {
-      const runToken = this._beginRun(threadId);
+      const { token: runToken, controller } = this._beginRun(threadId);
       try {
         if (decision === 'reject_fallback') {
           if (planStep) {
@@ -373,7 +417,7 @@ export class ResearchHarness {
           await this._drainRemainingToolCalls(thread, pending.remainingCalls || []);
           this.store.saveCheckpoint(thread, `审批执行完成: ${pending.toolName}`);
         }
-        return await this._runLoop(thread, { apiKeyOverride, runToken });
+        return await this._runLoop(thread, { apiKeyOverride, runToken, signal: controller.signal });
       } finally {
         this._endRun(threadId, runToken);
       }
@@ -421,9 +465,9 @@ export class ResearchHarness {
       thread.status = 'EXECUTING';
       this.store.saveThread(thread);
       const exec = async () => {
-        const runToken = this._beginRun(threadId);
+        const { token: runToken, controller } = this._beginRun(threadId);
         try {
-          return await this._runLoop(thread, { apiKeyOverride, runToken });
+          return await this._runLoop(thread, { apiKeyOverride, runToken, signal: controller.signal });
         } finally {
           this._endRun(threadId, runToken);
         }
@@ -465,15 +509,15 @@ export class ResearchHarness {
     return { thread, compaction: res };
   }
 
-  async _runLoop(thread, { apiKeyOverride = '', isFollowUp = false, followUpQuestion = '', runToken = null, roundStartSteps = 0 } = {}) {
+  async _runLoop(thread, { apiKeyOverride = '', isFollowUp = false, followUpQuestion = '', runToken = null, roundStartSteps = 0, signal = null } = {}) {
     const rules = thread.stopRules || DEFAULT_STOP_RULES;
     const openAITools = this.tools.toOpenAITools();
     let loopToolRounds = 0;
 
     while (true) {
-      if (this.stopSignals.has(thread.id) || (runToken && !this._isCurrentRun(thread.id, runToken))) {
-        this.stopSignals.delete(thread.id);
+      if (this.stopSignals.has(thread.id) || (runToken && !this._isCurrentRun(thread.id, runToken)) || signal?.aborted) {
         if (!runToken || this._isCurrentRun(thread.id, runToken)) {
+          this.stopSignals.delete(thread.id);
           thread.status = 'STOPPED';
           this.store.saveThread(thread);
         }
@@ -551,9 +595,14 @@ export class ResearchHarness {
           toolChoice: allowTools ? 'auto' : 'none',
           reasoningEffort,
           jsonMode: !allowTools,
-          apiKeyOverride
+          apiKeyOverride,
+          signal
         });
       } catch (err) {
+        // If aborted because a newer Steer took over, exit silently without touching the new generation's state!
+        if ((runToken && !this._isCurrentRun(thread.id, runToken)) || err.message === 'ABORTED_BY_STEER') {
+          return thread;
+        }
         this._trace(thread, 'LLM_ERROR', `模型调用失败，触发降级保护：${err.message}`);
         thread.evidence.push({
           id: `E${thread.evidence.length + 1}`,
@@ -567,6 +616,9 @@ export class ResearchHarness {
           raw: null
         });
         break;
+      }
+      if (runToken && !this._isCurrentRun(thread.id, runToken)) {
+        return thread;
       }
 
       thread.telemetry.llmCalls += 1;

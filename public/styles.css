@@ -42,6 +42,8 @@ html, body {
   font-family: var(--sans); font-size: 14px; line-height: 1.6;
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+  max-width: 100%;
 }
 
 /* Global A-Share Directional Color Semantics */
