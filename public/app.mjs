@@ -31,6 +31,7 @@ function saveModelPref(pref) {
 
 let state = {
   health: null,
+  hostedQuota: null,
   threads: [],
   activeThread: null,
   memory: null,
@@ -88,7 +89,18 @@ async function api(url, opts = {}) {
     body: fetchOpts.body ? JSON.stringify(fetchOpts.body) : undefined
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    if (data.code) err.code = data.code;
+    if (data.quota) {
+      state.hostedQuota = data.quota;
+      renderHeader();
+    }
+    if (data.code === 'HOSTED_QUOTA_EXCEEDED') {
+      openSettingsModal('custom');
+    }
+    throw err;
+  }
   return data;
 }
 
@@ -258,6 +270,7 @@ async function bootstrap() {
   }
   const data = await api('/api/bootstrap');
   state.health = data.health;
+  state.hostedQuota = data.hostedQuota || null;
   state.threads = data.threads || [];
   state.memory = data.memory;
   state.proactiveLog = data.proactiveLog || [];
@@ -314,7 +327,13 @@ function renderHeader() {
   $('liveSummary').innerHTML = `<span class="live-dot ${ready ? '' : 'off'}"></span><span>${ready ? `实时数据 · ${escapeHtml(activeModelName)}` : '部分数据源未配置'}</span>`;
   $('openSettingsBtn')?.classList.toggle('active', state.modelPref?.mode === 'custom');
   if ($('defaultModelName')) {
-    $('defaultModelName').textContent = `${p.llmModel || 'k3.2-flash'}（默认托管）`;
+    $('defaultModelName').textContent = `${p.llmModel || 'k3.2-flash'}（云端默认）`;
+  }
+  if ($('hostedQuotaNote') && state.hostedQuota) {
+    const q = state.hostedQuota;
+    $('hostedQuotaNote').textContent = q.ok
+      ? `使用云端体验配置，免填即用（当前剩余体验预算 ¥${q.remainingCostCny.toFixed(2)} / ¥${q.totalMaxCostCny}；用尽后可切至右侧填入自有 Key 无限续用）。`
+      : `云端体验预算（¥${q.totalMaxCostCny}）已用完，请切换至右侧「自定义模型」填入自有 API Key 继续使用。`;
   }
   if ($('providerStatusLine')) {
     $('providerStatusLine').textContent = `数据源：扶摇 ${p.fuyaoConfigured ? 'LIVE' : 'OFF'} · iFinD MCP ${p.ifindMcpConfigured ? 'LIVE' : 'OFF'} · 当前模型 ${activeModelName}`;
@@ -1560,6 +1579,7 @@ async function startResearch(goalText) {
     });
     $('goalInput').value = '';
     autoResizeComposer();
+    if (res.hostedQuota) state.hostedQuota = res.hostedQuota;
     state.activeThread = res.thread;
     state.threads = res.threads;
     renderAll();
@@ -1581,6 +1601,7 @@ async function sendFollowUp(question) {
     });
     $('goalInput').value = '';
     autoResizeComposer();
+    if (res.hostedQuota) state.hostedQuota = res.hostedQuota;
     state.activeThread = res.thread;
     state.threads = res.threads;
     renderAll();
@@ -1598,6 +1619,7 @@ async function sendApproval(decision) {
       withByok: true,
       body: { decision }
     });
+    if (res.hostedQuota) state.hostedQuota = res.hostedQuota;
     state.activeThread = res.thread;
     state.threads = res.threads;
     renderAll();
@@ -1615,6 +1637,7 @@ async function restoreCheckpointAction(ckptId, resume) {
       withByok: true,
       body: { ckptId, resume, faultMode: $('faultModeSelect').value }
     });
+    if (res.hostedQuota) state.hostedQuota = res.hostedQuota;
     state.activeThread = res.thread;
     state.threads = res.threads;
     renderAll();
@@ -1719,16 +1742,16 @@ function syncSettingsModalMode(mode) {
   $('customModelPane')?.classList.toggle('hidden', draftModelMode !== 'custom');
 }
 
-function openSettingsModal() {
+function openSettingsModal(forceMode = null) {
   const pref = state.modelPref || { mode: 'default', model: '', baseUrl: '', apiKey: '' };
   $('customModelInput').value = pref.model || '';
   $('customBaseUrlInput').value = pref.baseUrl || '';
   $('customApiKeyInput').value = pref.apiKey || '';
-  syncSettingsModalMode(pref.mode);
+  syncSettingsModalMode(forceMode || pref.mode);
   $('settingsModal')?.classList.remove('hidden');
 }
 
-$('openSettingsBtn')?.addEventListener('click', openSettingsModal);
+$('openSettingsBtn')?.addEventListener('click', () => openSettingsModal());
 $('closeSettingsBtn')?.addEventListener('click', () => $('settingsModal')?.classList.add('hidden'));
 $('settingsModal')?.addEventListener('click', e => {
   if (e.target === $('settingsModal')) $('settingsModal').classList.add('hidden');
@@ -1887,6 +1910,7 @@ $('stopBtn').onclick = async () => {
   try {
     const res = await api(`/api/threads/${encodeURIComponent(state.activeThread.id)}/stop`, { method: 'POST', body: {} });
     stopPolling();
+    if (res.hostedQuota) state.hostedQuota = res.hostedQuota;
     state.activeThread = res.thread;
     state.threads = res.threads;
     renderAll();

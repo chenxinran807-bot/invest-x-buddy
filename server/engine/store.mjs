@@ -15,7 +15,13 @@ const DEFAULT_STORE = {
   },
   threads: [],
   proactiveLog: [],
-  latestTradeReview: null
+  latestTradeReview: null,
+  hostedQuota: {
+    totalCostCny: 0,
+    totalRuns: 0,
+    dailyDate: '',
+    dailyRuns: 0
+  }
 };
 
 function sanitizeBaseline(baseline = {}) {
@@ -198,6 +204,40 @@ export class FileStore {
     this.state.latestTradeReview = review;
     this.save();
     return review;
+  }
+
+  _ensureQuotaState() {
+    if (!this.state.hostedQuota) {
+      this.state.hostedQuota = { totalCostCny: 0, totalRuns: 0 };
+    }
+    return this.state.hostedQuota;
+  }
+
+  getHostedQuotaStatus({ totalMaxCostCny = CONFIG.hostedTotalMaxCostCny } = {}) {
+    const q = this._ensureQuotaState();
+    const totalCostCny = Number((q.totalCostCny || 0).toFixed(4));
+    const remainingCostCny = Number(Math.max(0, totalMaxCostCny - totalCostCny).toFixed(2));
+    const totalExceeded = totalMaxCostCny > 0 && totalCostCny >= totalMaxCostCny;
+    return {
+      ok: !totalExceeded,
+      totalExceeded,
+      totalCostCny,
+      totalMaxCostCny,
+      remainingCostCny,
+      totalRuns: q.totalRuns || 0
+    };
+  }
+
+  recordHostedUsage({ runs = 0, costCny = 0 } = {}) {
+    const q = this._ensureQuotaState();
+    if (runs > 0) {
+      q.totalRuns = (q.totalRuns || 0) + runs;
+    }
+    if (Number.isFinite(costCny) && costCny > 0) {
+      q.totalCostCny = Number(((q.totalCostCny || 0) + costCny).toFixed(4));
+    }
+    this.save();
+    return q;
   }
 
   listThreads() {

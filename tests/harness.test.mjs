@@ -490,3 +490,25 @@ test('14. 自定义模型设置安全校验：拦截 SSRF 内网/HTTP 地址与�
   }
   assert.throws(() => sanitizeModelName('bad model; rm -rf'), /无效/);
 });
+
+test('15. 托管累计预算硬封顶（¥10）：未满放行，达上限自动拦截托管请求', () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    let q = store.getHostedQuotaStatus({ totalMaxCostCny: 10 });
+    assert.equal(q.ok, true);
+    assert.equal(q.remainingCostCny, 10);
+
+    store.recordHostedUsage({ runs: 1, costCny: 4.5 });
+    q = store.getHostedQuotaStatus({ totalMaxCostCny: 10 });
+    assert.equal(q.ok, true);
+    assert.equal(q.remainingCostCny, 5.5);
+
+    store.recordHostedUsage({ runs: 1, costCny: 5.6 });
+    q = store.getHostedQuotaStatus({ totalMaxCostCny: 10 });
+    assert.equal(q.ok, false);
+    assert.equal(q.totalExceeded, true);
+    assert.equal(q.remainingCostCny, 0);
+  } finally {
+    cleanup();
+  }
+});

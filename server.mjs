@@ -163,6 +163,19 @@ function getLlmOverrideFromReq(req, body) {
   return { apiKeyOverride, modelOverride, baseUrlOverride };
 }
 
+function assertHostedQuota(llmOv) {
+  // User-provided BYOK key is NEVER blocked by hosted budget cap!
+  if (llmOv?.apiKeyOverride) return;
+  const q = store.getHostedQuotaStatus();
+  if (!q.ok) {
+    const err = new Error(`云端默认体验预算（¥${q.totalMaxCostCny}）已用完，请点右上角设置填入自有 API Key 继续使用。`);
+    err.statusCode = 429;
+    err.code = 'HOSTED_QUOTA_EXCEEDED';
+    err.quota = q;
+    throw err;
+  }
+}
+
 function serializeThread(thread) {
   if (!thread) return null;
   const { blackboard, checkpoints, ...rest } = thread;
@@ -207,6 +220,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/bootstrap' && req.method === 'GET') {
       return sendJson(res, 200, {
         health: getPublicHealth(),
+        hostedQuota: store.getHostedQuotaStatus(),
         threads: store.listThreads(),
         memory: store.getMemory(),
         proactiveLog: store.listProactiveLog(),
@@ -224,27 +238,31 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/trades/review' && req.method === 'POST') {
-      if (!checkRateLimit(req, 30)) return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
+      if (!checkRateLimit(req, 30)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试。' });
       const body = await readBody(req);
       const llmOv = getLlmOverrideFromReq(req, body);
+      assertHostedQuota(llmOv);
       const review = await runTradeReview({
         trades: body.trades || ANONYMOUS_SAMPLE_TRADES,
         rawText: body.rawText || '',
-        ...llmOv
+        ...llmOv,
+        onHostedCost: cost => store.recordHostedUsage({ costCny: cost })
       });
-      // Privacy guard: only cache anonymous demo sample globally; never persist user's private trade log for other visitors
+      if (!llmOv.apiKeyOverride) store.recordHostedUsage({ runs: 1 });
       if (review.isAnonymousSample) {
         store.saveTradeReview(review);
       }
-      return sendJson(res, 200, { review });
+      return sendJson(res, 200, { review, hostedQuota: store.getHostedQuotaStatus() });
     }
 
     if (pathname === '/api/threads' && req.method === 'POST') {
-      if (!checkRateLimit(req, 30)) {
-        return sendJson(res, 429, { error: '已触发单 IP 频控保护（30 次/小时），请在右上角设置中填入自有模型 Key 或稍后再试。' });
-      }
       const body = await readBody(req);
       const llmOv = getLlmOverrideFromReq(req, body);
+      if (!llmOv.apiKeyOverride && !checkRateLimit(req, 30)) {
+        return sendJson(res, 429, { error: '请求过于频繁，请稍后再试或在设置中填入自有模型 Key。' });
+      }
+      assertHostedQuota(llmOv);
+      if (!llmOv.apiKeyOverride) store.recordHostedUsage({ runs: 1 });
       const thread = await harness.startResearch({
         goal: body.goal,
         mode: body.mode || 'fast',
@@ -255,7 +273,8 @@ const server = http.createServer(async (req, res) => {
       });
       return sendJson(res, 200, {
         thread: serializeThread(thread),
-        threads: store.listThreads()
+        threads: store.listThreads(),
+        hostedQuota: store.getHostedQuotaStatus()
       });
     }
 
@@ -276,9 +295,11 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (action === 'followup' && req.method === 'POST') {
-        if (!checkRateLimit(req, 40)) return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
         const body = await readBody(req);
         const llmOv = getLlmOverrideFromReq(req, body);
+        if (!llmOv.apiKeyOverride && !checkRateLimit(req, 40)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试。' });
+        assertHostedQuota(llmOv);
+        if (!llmOv.apiKeyOverride) store.recordHostedUsage({ runs: 1 });
         const thread = await harness.followUp({
           threadId,
           question: body.question,
@@ -286,20 +307,21 @@ const server = http.createServer(async (req, res) => {
           ...llmOv,
           asyncRun: body.async !== false
         });
-        return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads() });
+        return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads(), hostedQuota: store.getHostedQuotaStatus() });
       }
 
       if (action === 'approve' && req.method === 'POST') {
-        if (!checkRateLimit(req, 40)) return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
         const body = await readBody(req);
         const llmOv = getLlmOverrideFromReq(req, body);
+        if (!llmOv.apiKeyOverride && !checkRateLimit(req, 40)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试。' });
+        assertHostedQuota(llmOv);
         const thread = await harness.resolveApproval({
           threadId,
           decision: body.decision || 'approve',
           ...llmOv,
           asyncRun: body.async !== false
         });
-        return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads() });
+        return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads(), hostedQuota: store.getHostedQuotaStatus() });
       }
 
       if (action === 'stop' && req.method === 'POST') {
@@ -317,9 +339,10 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (action === 'restore' && req.method === 'POST') {
-        if (!checkRateLimit(req, 30)) return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
         const body = await readBody(req);
         const llmOv = getLlmOverrideFromReq(req, body);
+        if (!llmOv.apiKeyOverride && !checkRateLimit(req, 30)) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试。' });
+        if (body.resume) assertHostedQuota(llmOv);
         const thread = await harness.restoreCheckpoint({
           threadId,
           ckptId: body.ckptId,
@@ -328,7 +351,7 @@ const server = http.createServer(async (req, res) => {
           ...llmOv,
           asyncRun: body.async !== false
         });
-        return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads() });
+        return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads(), hostedQuota: store.getHostedQuotaStatus() });
       }
     }
 
@@ -429,7 +452,10 @@ const server = http.createServer(async (req, res) => {
     const status = err instanceof HttpError || Number.isInteger(err?.statusCode) ? err.statusCode : 500;
     const msg = status < 500 ? err.message : '服务处理异常，请稍后重试';
     if (status >= 500) console.error('[server error]', err?.message);
-    return sendJson(res, status, { error: msg });
+    const payload = { error: msg };
+    if (err?.code) payload.code = err.code;
+    if (err?.quota) payload.quota = err.quota;
+    return sendJson(res, status, payload);
   }
 });
 

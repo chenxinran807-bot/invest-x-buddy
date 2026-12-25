@@ -37,6 +37,7 @@ export const CONFIG = {
   llmApiKey: env('LLM_API_KEY', ''),
   llmModel: env('LLM_MODEL', 'k3.2-flash'),
   llmUserAgent: env('LLM_USER_AGENT', 'KimiCLI/1.0'),
+  hostedTotalMaxCostCny: Number(env('HOSTED_TOTAL_MAX_COST_CNY', '10')),
   dataDir: path.resolve(process.cwd(), '.data')
 };
 

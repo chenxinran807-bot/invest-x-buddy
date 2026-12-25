@@ -555,6 +555,9 @@ export class ResearchHarness {
             thread.telemetry.totalTokens += finalSynth.usage?.total_tokens || 0;
             thread.telemetry.estCostCny = Number((thread.telemetry.estCostCny + (finalSynth.estCostCny || 0)).toFixed(4));
             thread.telemetry.latencyMs += finalSynth.latencyMs || 0;
+            if (!apiKeyOverride && finalSynth.estCostCny > 0) {
+              this.store.recordHostedUsage({ costCny: finalSynth.estCostCny });
+            }
             thread.messages.push(finalSynth.message);
             const built = this._buildFinalReport(thread, finalSynth.message?.content || '', { isFollowUp, followUpQuestion });
             thread.report = built.report;
@@ -640,6 +643,9 @@ export class ResearchHarness {
       thread.telemetry.totalTokens += llmRes.usage?.total_tokens || 0;
       thread.telemetry.estCostCny = Number((thread.telemetry.estCostCny + (llmRes.estCostCny || 0)).toFixed(4));
       thread.telemetry.latencyMs += llmRes.latencyMs || 0;
+      if (!apiKeyOverride && llmRes.estCostCny > 0) {
+        this.store.recordHostedUsage({ costCny: llmRes.estCostCny });
+      }
 
       const assistantMsg = llmRes.message;
       thread.messages.push(assistantMsg);

@@ -378,7 +378,7 @@ function auditDisciplineAdvice(list) {
   return clean;
 }
 
-export async function runTradeReview({ trades = ANONYMOUS_SAMPLE_TRADES, rawText = '', apiKeyOverride = '', modelOverride = '', baseUrlOverride = '' }) {
+export async function runTradeReview({ trades = ANONYMOUS_SAMPLE_TRADES, rawText = '', apiKeyOverride = '', modelOverride = '', baseUrlOverride = '', onHostedCost = null }) {
   let cleanTrades;
   let isAnonymousSample = false;
 
@@ -487,6 +487,9 @@ export async function runTradeReview({ trades = ANONYMOUS_SAMPLE_TRADES, rawText
         modelOverride,
         baseUrlOverride
       });
+      if (!apiKeyOverride && llmRes.estCostCny > 0 && typeof onHostedCost === 'function') {
+        onHostedCost(llmRes.estCostCny);
+      }
       const txt = llmRes.message?.content || '';
       const s = txt.indexOf('[');
       const e = txt.lastIndexOf(']');
