@@ -719,3 +719,55 @@ test('模型可放弃测算，数据不足时强制回退', () => {
   assert.equal(fallback.mode, 'qualitative');
   assert.match(fallback.reason, /信息不足/);
 });
+
+import { adaptTracks, previousStudy } from '../server/engine/revisit.mjs';
+import { clarify, nextStep } from '../public/research.mjs';
+
+test('研究前确认区分宽泛目标、冲突假设和已明确问题', () => {
+  assert.ok(clarify('贵州茅台怎么样？'));
+  assert.ok(clarify('茅台估值').choices.some(x => x.includes('情景')));
+  assert.match(clarify('假设增速10%还是20%').choices[1], /20%/);
+  assert.equal(clarify('茅台最近三年的现金流如何'), null);
+  assert.equal(clarify('分别比较增速10%和20%时的估值'), null);
+});
+
+test('偏好补充真实任务，异常触发追加且不会重复派发', () => {
+  const plan = planResearchTracks({ goal: '寒武纪走势' });
+  assert.equal(adaptTracks(plan,'cash').length,1);
+  assert.ok(plan.tracks.has('multiFin'));
+  assert.equal(adaptTracks(plan,null,[{drillQuery:'应收账款'}]).length,1);
+  assert.ok(plan.tracks.has('institutionalResearch'));
+  assert.deepEqual(adaptTracks(plan,'cash',[{drillQuery:'应收账款'}]),[]);
+  assert.equal(plan.plannedCount,plan.tracks.size);
+});
+
+test('仅回看同一账户同一标的的已完成历史报告', () => {
+  const a = makeTempStore(), b = makeTempStore();
+  try {
+    const t = a.store.createThread({goal:'上次研究'});
+    t.report = {targetThscode:'600001.SH',headline:'回款待核实',risks:[{text:'应收'}]};
+    t.status = 'DEGRADED';
+    assert.equal(previousStudy(a.store,'new','600001.SH'),null);
+    t.status = 'COMPLETED';
+    assert.equal(previousStudy(a.store,'new','600001.SH').risk,'应收');
+    assert.equal(previousStudy(a.store,t.id,'600001.SH'),null);
+    assert.equal(previousStudy(a.store,'new','600002.SH'),null);
+    assert.equal(previousStudy(b.store,'new','600001.SH'),null);
+  } finally { a.cleanup(); b.cleanup(); }
+});
+
+test('研究偏好可持久化，回滚时恢复原计划', () => {
+  const {store,cleanup} = makeTempStore();
+  try {
+    store.updateMemory({priority:'event',recall:false});
+    assert.equal(new FileStore(store.filePath).getMemory().recall,false);
+    const t = store.createThread({goal:'测试'});
+    t.researchPath = {changes:['核对公告']};
+    const c = store.saveCheckpoint(t,'计划');
+    t.researchPath.changes.push('追加');
+    store.restoreCheckpoint(t,c.id);
+    assert.deepEqual(t.researchPath.changes,['核对公告']);
+    assert.match(nextStep({pendingApproval:{}}),/确认/);
+    assert.match(nextStep({status:'DEGRADED'}),/缺口/);
+  } finally {cleanup();}
+});

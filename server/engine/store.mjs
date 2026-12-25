@@ -119,7 +119,9 @@ export class FileStore {
     return this.state.memory;
   }
 
-  updateMemory({ watchlist, preferredCaliber }) {
+  updateMemory({ watchlist, preferredCaliber, priority, recall }) {
+    if (['auto', 'cash', 'event', 'value'].includes(priority)) this.state.memory.priority = priority;
+    if (typeof recall === 'boolean') this.state.memory.recall = recall;
     if (Array.isArray(watchlist)) {
       this.state.memory.watchlist = Array.from(
         new Set(
@@ -344,6 +346,7 @@ export class FileStore {
       label,
       ts: new Date().toISOString(),
       status: thread.status,
+      researchPath: structuredClone(thread.researchPath || null),
       plan: structuredClone(thread.plan),
       narrative: structuredClone(thread.narrative || []),
       messages: structuredClone(thread.messages),
@@ -367,6 +370,7 @@ export class FileStore {
     const ckpt = thread.checkpoints.find(c => c.id === ckptId);
     if (!ckpt) return null;
     thread.status = ckpt.status;
+    thread.researchPath = structuredClone(ckpt.researchPath || null);
     thread.plan = structuredClone(ckpt.plan);
     thread.narrative = structuredClone(ckpt.narrative || []);
     thread.messages = structuredClone(ckpt.messages);

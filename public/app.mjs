@@ -1,3 +1,4 @@
+import { clarify, priorities, nextStep } from './research.mjs';
 import { getActiveValuationModels, valuationTitle } from './valuation.mjs';
 const $ = id => document.getElementById(id);
 
@@ -669,6 +670,7 @@ const HUMAN_TOOL_LABELS = {
   fuyao_notice_list: '梳理近期交易所正式公告',
   quant_valuation_model: '运行确定性三档情景估值模型',
   subagent_peer_and_industry: '横向对比同业估值与行业景气度',
+  ifind_valuation_inputs: '补查总市值和近一年营收',
   ifind_core_financials: '核对总市值与最新营收/归母/扣非净利润',
   ifind_capital_flow: '核查近 5 日主力资金净流入与融资变化',
   ifind_institutional_research: '查阅上市公司最新机构调研纪要',
@@ -984,27 +986,16 @@ function renderPlan() {
   }
   det.classList.remove('hidden');
 
-  const ok = plan.filter(s => s.status === 'completed').length;
-  const startedMs = t.createdAt ? Date.parse(t.createdAt) : Date.now();
-  const endedMs = running ? Date.now() : (t.updatedAt ? Date.parse(t.updatedAt) : Date.now());
-  const wallSec = Math.max(1, Math.round((endedMs - startedMs) / 1000));
-  const telSec = t.telemetry?.latencyMs ? Math.max(1, Math.round(t.telemetry.latencyMs / 1000)) : wallSec;
-  const displaySec = running ? wallSec : Math.min(wallSec, telSec);
-
+  const displaySec = Math.max(1, Math.round((Date.now() - Date.parse(t.createdAt)) / 1000));
   $('cotPulse')?.classList.toggle('hidden', !running);
   if (running) {
-    const lastNote = narrative.filter(n => n.type === 'note').at(-1)?.text;
-    const lastStep = plan[plan.length - 1];
-    const hint = lastStep ? humanToolLabel(lastStep.tool) : (lastNote ? lastNote.slice(0, 22) : '核验公开市场数据');
-    $('cotTitle').textContent = `思考中 ${displaySec}s · ${hint}`;
     // Auto-expand live CoT while streaming
     if (state.cotExpandedThreadId !== t.id) {
       det.open = true;
     }
   } else {
-    $('cotTitle').textContent = ok > 0 ? `思考了 ${displaySec}s · 核验 ${ok} 项公开数据` : `思考了 ${displaySec}s`;
     // Auto-collapse once complete so deliverables take center stage (unless user manually opened it)
-    const collapseKey = `${t.id}:${t.updatedAt || t.status}`;
+    const collapseKey = `${t.id}:${t.status}`;
     if (state.cotAutoCollapsedFor !== collapseKey) {
       det.open = false;
       state.cotAutoCollapsedFor = collapseKey;
@@ -1027,7 +1018,28 @@ function renderPlan() {
   if (!items.length && running) {
     items.push('<div class="cot-line"><span class="cot-line-left"><span>·</span><span>正在梳理研究主线并并发拉取行情、财报与新闻...</span></span></div>');
   }
-  $('planSteps').innerHTML = items.join('');
+  const evidence = t.evidence || [];
+  const valid = evidence.filter(e => e.quality === 'OK').length;
+  const path = t.researchPath || {};
+  const last = path.last;
+  const pe = t.report?.baseline?.pe_ttm;
+  const compare = Number.isFinite(last?.pe) && Number.isFinite(pe)
+    ? ` · 滚动市盈率 ${last.pe} → ${pe} 倍` : '';
+  const line = (key, value) => value ? `<p><b>${key}</b>${escapeHtml(String(value))}</p>` : '';
+  $('cotTitle').textContent = running ? `研究过程 · ${displaySec}s · 已取回 ${evidence.length} 条记录` :
+    `研究过程 · ${valid} 条可用证据${valid < evidence.length ? ' · ' + (evidence.length-valid) + ' 条待核实' : ''}`;
+  const logOpen = $('planSteps').dataset.thread === t.id && $('planSteps').querySelector('details')?.open;
+  $('planSteps').dataset.thread = t.id;
+  $('planSteps').innerHTML = `<div class="study-path">
+    ${line('研究重点', path.intent || t.goal)}
+    ${line('计划', narrative.find(n => n.text?.includes('动态规划核验'))?.text)}
+    ${(path.changes || []).map(v => line('调整', v)).join('')}
+    ${last ? line('上次观点', last.date + ' · ' + last.headline + compare) + line('上次关注', last.risk) : ''}
+    ${line('本次发现', !running && t.report?.headline)}
+    ${last && !running ? line('本次复核', t.report?.summary) : ''}
+    ${line('下一步', nextStep(t))}
+    <details ${logOpen ? 'open' : ''}><summary>核查记录 · ${evidence.length} 条</summary>${items.join('')}</details>
+  </div>`;
   det.querySelectorAll('[data-cite]').forEach(b => { b.onclick = () => focusEvidence(b.dataset.cite); });
 }
 
@@ -2136,6 +2148,46 @@ function renderTrace() {
   </div>`).join('');
 }
 
+function studyDialog(title, content) {
+  const dialog = $('studyDialog');
+  $('studyTitle').textContent = title;
+  $('studyBody').innerHTML = content;
+  $('studyCancel').onclick = () => dialog.close();
+  dialog.showModal();
+  return dialog;
+}
+
+$('studyPrefs').onclick = () => {
+  const dialog = studyDialog('研究偏好', `<label>新研究优先核查<select id="prioritySelect">
+    ${Object.entries(priorities).map(([k,v]) => `<option value="${k}">${v}</option>`).join('')}
+    </select></label><label><input type="checkbox" id="recallStudy"> 对照同一股票的上次研究</label>
+    <p>只使用当前账户的已完成报告。关闭后，新研究不再引用上次观点。已保存的自选跟踪仍保留。</p>
+    <button class="btn btn-primary" id="saveStudy">保存偏好</button>`);
+  $('prioritySelect').value = state.memory?.priority || 'auto';
+  $('recallStudy').checked = state.memory?.recall !== false;
+  $('saveStudy').onclick = async () => {
+    const body = { priority: $('prioritySelect').value, recall: $('recallStudy').checked };
+    try {
+      state.memory = (await api('/api/memory', { method: 'PATCH', body })).memory;
+      dialog.close();
+      showToast('已保存，下次新研究生效');
+    } catch { showToast('偏好未保存，请重试', 'err'); }
+  };
+};
+
+function chooseFocus(goal, submit) {
+  const prompt = clarify(goal);
+  if (!prompt) return submit(goal);
+  const dialog = studyDialog(prompt.title, `<p>${escapeHtml(goal)}</p>` +
+    prompt.choices.map(c => `<button class="btn" type="button">${c}</button>`).join(''));
+  $('studyBody').querySelectorAll('button').forEach((btn,i) => {
+    btn.onclick = () => {
+      dialog.close();
+      submit(i === prompt.choices.length - 1 ? goal : goal + '，' + prompt.choices[i]);
+    };
+  });
+}
+
 async function startResearch(goalText) {
   try {
     if (window.innerWidth < 1024) setMobileTab('research');
@@ -2504,10 +2556,11 @@ $('runBtn').onclick = () => {
   renderComposerAssist();
   if (state.activeThread && (state.activeThread.report || running) && !switchNew) {
     if (running) showToast('已实时插话引导（Steer），正在转向新焦点...');
-    sendFollowUp(fullPrompt);
+    if (!running && /估值|测算|增速|增长率/.test(fullPrompt)) chooseFocus(fullPrompt, sendFollowUp);
+    else sendFollowUp(fullPrompt);
   } else {
     if (switchNew) showToast('识别到新标的，已自动开启新研究');
-    startResearch(fullPrompt);
+    chooseFocus(fullPrompt, startResearch);
   }
 };
 

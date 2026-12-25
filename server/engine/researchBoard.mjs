@@ -5,6 +5,7 @@
  * sector/macro questions ("AI制药板块有哪些机会") to the flexible Agent Loop.
  */
 
+import { adaptTracks } from './revisit.mjs';
 import * as fuyao from '../providers/fuyao.mjs';
 import * as ifind from '../providers/ifind.mjs';
 import { routeArchetype } from './archetypeRouter.mjs';
@@ -297,6 +298,9 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
 
   const initialArchetype = routeArchetype({ goal, targetName, targetThscode });
   const plan = planResearchTracks({ goal, mode, hasExplicitPeers: explicitPeers.length > 0 });
+  const path = thread.researchPath ||= { changes: [] };
+  path.intent = plan.intentLabel;
+  path.changes.push(...adaptTracks(plan, path.priority));
   const peerLabel = explicitPeers.length ? `（对比 ${explicitPeers.map(p => p.name).join('、')}）` : '';
   emit(`已锁定 ${targetName}${peerLabel}｜${plan.rationale}...`);
 
@@ -454,7 +458,10 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
   ])).filter(c => c && c !== targetThscode).slice(0, 3);
 
   const wantsPeers = plan.tracks.has('peers');
-  const wantsInstResearch = plan.tracks.has('institutionalResearch') || (isDeep && anomalies.length > 0);
+  const revisions = adaptTracks(plan, null, anomalies, isDeep);
+  path.changes.push(...revisions);
+  if (revisions.length) emit(revisions[0]);
+  const wantsInstResearch = plan.tracks.has('institutionalResearch');
   let peerEvidence = null;
   let drillEvidence = null;
 

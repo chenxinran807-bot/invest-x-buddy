@@ -1145,3 +1145,18 @@ html, body {
 .concept-more-body p:last-child { margin-bottom: 0; }
 .bluf-bull { border-top: 3px solid var(--up-chart); }
 .bluf-bear { border-top: 3px solid var(--down-chart); }
+
+.study-dialog { width:min(380px,90vw); padding:22px; border:1px solid var(--line); border-radius:18px; color:var(--ink); background:white; box-shadow:0 12px 54px #142f4526; }
+.study-dialog::backdrop {background:#142f4540}
+.study-dialog h3 {margin:0 0 12px;font-size:17px}
+.study-dialog p,.study-dialog label {display:block;font-size:13px;line-height:1.7;margin:10px 0;overflow-wrap:anywhere}
+.study-dialog .btn,.study-dialog select {display:block;width:100%;margin-top:9px;padding:10px;text-align:left;white-space:normal;height:auto}
+.study-dialog select {background:white;border:1px solid var(--line);border-radius:9px}
+.study-dialog input[type=checkbox] {width:auto;vertical-align:middle}
+#studyPrefs {background:none;border:0;color:var(--ink-3);font-size:12px;padding:4px;cursor:pointer;white-space:nowrap}
+.study-path {font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+.study-path p {margin:3px 0 7px}
+.study-path b {color:#146858;margin-right:8px}
+.study-path details {margin:10px 0}
+.study-path summary {cursor:pointer}
+@media(max-width:540px){.composer-tools-left:has(#adoptGhostBtn:not(.hidden)) #studyPrefs{display:none}}

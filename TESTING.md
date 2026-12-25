@@ -1,6 +1,6 @@
 # 测试说明（TESTING.md）
 
-## 一、自动化单元测试（10 项全量覆盖）
+## 一、自动化单元测试（26 项）
 
 执行命令：
 
@@ -8,7 +8,7 @@
 npm test
 ```
 
-覆盖矩阵（`tests/harness.test.mjs`，全部 10/10 通过）：
+覆盖矩阵（`tests/harness.test.mjs`，下表列出前 10 项，完整结果可运行 npm test 查看）：
 
 | 用例编号 | 测试场景 | 核心断言 |
 | :---: | :--- | :--- |
@@ -25,6 +25,8 @@ npm test
 
 ---
 
+其余用例覆盖实时追问、动态规划、数据时效、账户隔离、预算、管理员鉴权和估值降级。
+
 ## 二、手工与线上验收剧本（面向评审专家 / 真实投资者）
 
 1. **主链路 · 深度排雷**：切换输入框左侧为 `深研`，输入 `分析昭衍新药(603127.SH)扣非主业与生物资产剪刀差、当前市值已计价预期与资金走势` → 验证首屏出现「结论大标题 + 主导权 + 股价已计价预期 + 容易被忽略的深度发现 + 近 1 年 K 线与 52 周分位」，展开 L2 估值沙盘拖动滑块观察三档远期 PE 实时变化。
@@ -38,3 +40,8 @@ npm test
 7. **HTTP 安全基线验证**：
    - `curl -sSI https://invest-x-buddy-production.up.railway.app/` → 验证返回 `Content-Security-Policy`、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy`、`Permissions-Policy`；
    - 发送非法 JSON 至 `POST /api/threads` 返回 `400`；非 `application/json` 返回 `415`；路径穿越请求被 `403/404` 拦截。
+
+
+## 新版验证
+
+运行 npm test。新增用例覆盖研究前确认、异常触发与任务去重、跨账户历史隔离、偏好持久化和计划回滚。浏览器验收按 README 的评审路径操作，并在取消确认后检查没有新增研究。测试使用模拟数据，结果不代表实时行情或模型服务可用性。

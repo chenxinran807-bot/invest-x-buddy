@@ -309,6 +309,7 @@
         <textarea id="goalInput" rows="1" placeholder="问一只股票在炒什么概念、两只对比，或按条件挑股..."></textarea>
         <div class="composer-toolbar">
           <div class="composer-tools-left">
+            <button type="button" id="studyPrefs">研究偏好</button>
             <button id="adoptGhostBtn" class="ghost-hint-btn hidden" type="button">采纳预测 · Tab</button>
           </div>
           <div class="composer-tools-right">
@@ -339,5 +340,9 @@
   </nav>
 
   <script type="module" src="./app.mjs"></script>
+  <dialog class="study-dialog" id="studyDialog" aria-labelledby="studyTitle">
+    <h3 id="studyTitle"></h3><div id="studyBody"></div>
+    <button id="studyCancel" class="btn" type="button">取消</button>
+  </dialog>
 </body>
 </html>
