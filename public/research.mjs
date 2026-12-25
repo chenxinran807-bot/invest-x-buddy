@@ -26,3 +26,15 @@ export function nextStep(t) {
   if (t.status === 'EXECUTING' || t.status === 'PLANNING') return t.evidence?.length ? '核对证据，判断是否需要补查' : '识别标的，选择数据来源';
   return '查看运行记录';
 }
+
+export function preferenceText(memory) {
+  return memory?.instructions ?? (memory?.priority !== 'auto' && priorities[memory?.priority] || '');
+}
+
+export function preferenceSuggestion(question, saved) {
+  if (/关于引用片段|[「」“”]/.test(question)) return '';
+  return question.split(/[，,。！？；\n]/).map(s => s.trim()).find(s =>
+    /^(我偏好|我习惯|我更关注|我最关注|我看不懂|我的风险承受能力|以后请|今后请|每次请|我希望每次)/.test(s)
+    && s.length >= 6 && s.length <= 80 && !/本次|这次|暂时|不要记|仅限|\d{6}/.test(question)
+    && !saved.includes(s)) || '';
+}

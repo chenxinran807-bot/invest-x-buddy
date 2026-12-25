@@ -1,4 +1,4 @@
-import { clarify, priorities, nextStep } from './research.mjs';
+import { clarify, preferenceText, preferenceSuggestion, nextStep } from './research.mjs';
 import { getActiveValuationModels, valuationTitle } from './valuation.mjs';
 const $ = id => document.getElementById(id);
 
@@ -2157,23 +2157,55 @@ function studyDialog(title, content) {
   return dialog;
 }
 
-$('studyPrefs').onclick = () => {
-  const dialog = studyDialog('研究偏好', `<label>新研究优先核查<select id="prioritySelect">
-    ${Object.entries(priorities).map(([k,v]) => `<option value="${k}">${v}</option>`).join('')}
-    </select></label><label><input type="checkbox" id="recallStudy"> 对照同一股票的上次研究</label>
-    <p>只使用当前账户的已完成报告。关闭后，新研究不再引用上次观点。已保存的自选跟踪仍保留。</p>
+const samples = [
+  ['回款与利润', '对照现金流和利润，看看钱有没有收回来。'],
+  ['经营风险', '先查公告，优先讲经营风险和反面证据。'],
+  ['估值', '解释估值背后的增长假设，不确定的地方单独标注。'],
+  ['长期投资', '我关注长期护城河、竞争对手和管理层兑现承诺的能力。'],
+  ['用大白话', '用生活中的例子解释专业术语，先说结论。']
+];
+
+function editPreferences(candidate = '') {
+  const dialog = studyDialog(candidate ? '要记住这条偏好吗？' : '研究偏好', `
+    <label for="studyText">你关心什么？希望我怎么讲？</label>
+    <textarea rows="5" id="studyText" maxlength="600" placeholder="比如，我更在意风险。先告诉我哪里可能判断错，再解释原因。"></textarea>
+    <div class="pref-actions"><button id="clearStudy" type="button">清空</button><span id="studyCount"></span></div>
+    <div class="pref-examples">${samples.map(([label]) => `<button type="button">＋ ${label}</button>`).join('')}</div>
+    <label><input type="checkbox" id="recallStudy"> 对照同一股票的上次研究</label>
+    <p>保存后用于新研究，会提供给所选模型。请勿填写账号、密钥等敏感信息。清空后保存可删除偏好。</p>
     <button class="btn btn-primary" id="saveStudy">保存偏好</button>`);
-  $('prioritySelect').value = state.memory?.priority || 'auto';
+  const input = $('studyText');
+  const count = () => { $('studyCount').textContent = input.value.length + ' / 600'; };
+  input.oninput = count;
+  input.value = preferenceText(state.memory);
+  function add(text) {
+    if (input.value.includes(text)) return;
+    const full = [input.value.trim(), text].filter(Boolean).join('\n');
+    if (full.length > 600) return showToast('偏好最多 600 字，请先精简', 'err');
+    input.value = full;
+    count();
+  }
+  if (candidate) add(candidate);
+  count();
+  $('clearStudy').onclick = () => { input.value = ''; count(); input.focus(); };
+  dialog.querySelectorAll('.pref-examples button').forEach((b,i) => b.onclick = () => add(samples[i][1]));
   $('recallStudy').checked = state.memory?.recall !== false;
   $('saveStudy').onclick = async () => {
-    const body = { priority: $('prioritySelect').value, recall: $('recallStudy').checked };
+    const body = { instructions: input.value.trim(), recall: $('recallStudy').checked };
     try {
       state.memory = (await api('/api/memory', { method: 'PATCH', body })).memory;
       dialog.close();
       showToast('已保存，下次新研究生效');
     } catch { showToast('偏好未保存，请重试', 'err'); }
   };
-};
+}
+$('studyPrefs').onclick = () => editPreferences();
+
+function offerPreference(question) {
+  const saved = preferenceText(state.memory);
+  const candidate = preferenceSuggestion(question, saved);
+  if (candidate && saved.length + candidate.length < 600 && !$('studyDialog').open) editPreferences(candidate);
+}
 
 function chooseFocus(goal, submit) {
   const prompt = clarify(goal);
@@ -2212,6 +2244,7 @@ async function startResearch(goalText) {
     state.activeThread = res.thread;
     state.threads = res.threads;
     renderAll();
+    offerPreference(goalText);
     if (isRunningStatus(res.thread.status)) startPolling(res.thread.id);
   } catch (e) {
     showToast(`启动失败：${e.message}`, 'err');
@@ -2234,6 +2267,7 @@ async function sendFollowUp(question) {
     state.activeThread = res.thread;
     state.threads = res.threads;
     renderAll();
+    offerPreference(question);
     if (isRunningStatus(res.thread.status)) startPolling(res.thread.id);
   } catch (e) {
     showToast(`追问失败：${e.message}`, 'err');

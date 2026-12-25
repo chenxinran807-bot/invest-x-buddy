@@ -1160,3 +1160,10 @@ html, body {
 .study-path details {margin:10px 0}
 .study-path summary {cursor:pointer}
 @media(max-width:540px){.composer-tools-left:has(#adoptGhostBtn:not(.hidden)) #studyPrefs{display:none}}
+#studyDialog {max-height:88dvh;overflow:auto}
+#studyText {display:block;box-sizing:border-box;width:100%;resize:vertical;border:1px solid var(--line);border-radius:10px;padding:11px;font:inherit;font-size:16px;line-height:1.55}
+#studyText:focus {outline:2px solid #23856b}
+.pref-actions,.pref-examples {display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;font-size:12px;color:var(--ink-3)}
+.pref-actions {justify-content:space-between}
+.pref-actions button,.pref-examples button {font:inherit;color:#146858;border:0;background:none;cursor:pointer}
+.pref-examples button {background:#eef7f3;border-radius:16px;padding:6px 9px}

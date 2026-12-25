@@ -771,3 +771,48 @@ test('研究偏好可持久化，回滚时恢复原计划', () => {
     assert.match(nextStep({status:'DEGRADED'}),/缺口/);
   } finally {cleanup();}
 });
+
+import { preferenceText, preferenceSuggestion } from '../public/research.mjs';
+import { applyPreferences } from '../server/engine/revisit.mjs';
+
+test('旧偏好可编辑，支持持久化、限长及清空', () => {
+  const {store,cleanup} = makeTempStore();
+  try {
+    assert.equal(preferenceText(store.updateMemory({priority:'cash'})),'回款与利润质量');
+    store.updateMemory({instructions:'先讲风险，再谈机会'});
+    assert.equal(preferenceText(new FileStore(store.filePath).getMemory()),'先讲风险，再谈机会');
+    assert.throws(()=>store.updateMemory({instructions:'字'.repeat(601)}));
+    assert.equal(preferenceText(store.updateMemory({instructions:'  '})),'');
+  } finally {cleanup();}
+});
+
+test('明确长期诉求可提示记忆，排除临时、重复和引用内容',()=>{
+  const msg='我偏好长期投资，分析这家公司';
+  assert.equal(preferenceSuggestion(msg,''),'我偏好长期投资');
+  assert.equal(preferenceSuggestion(msg,'我偏好长期投资'),'');
+  assert.equal(preferenceSuggestion('这次我更关注现金流',''),'');
+  assert.equal(preferenceSuggestion('关于引用片段「我偏好长期投资」',''),'');
+});
+
+test('自然语言可以增加多个核查任务，不重复，不因否定句添加',()=>{
+  const plan = {tracks:new Set(['quote'])};
+  applyPreferences(plan,'重视现金流和公告，不看资金流向');
+  assert.deepEqual([...plan.tracks],['quote','multiFin','notices']);
+  assert.deepEqual(applyPreferences(plan,'重视现金流'),[]);
+});
+
+test('自定义偏好仅作为用户输入提供给模型',async()=>{
+  const {store,cleanup}=makeTempStore();
+  try {
+    store.updateMemory({instructions:'举生活例子解释市盈率'});
+    let messages;
+    const h=new ResearchHarness({store,toolRegistry:makeStubTools(),llmCaller:async req=>{
+      messages=structuredClone(req.messages);
+      return {message:{role:'assistant',content:'{"headline":"测试"}'}};
+    }});
+    await h.startResearch({goal:'分析茅台',asyncRun:false});
+    assert.doesNotMatch(messages[0].content,/举生活例子/);
+    assert.match(messages[1].content,/举生活例子解释市盈率/);
+    assert.match(messages[1].content,/分析茅台/);
+  } finally {cleanup();}
+});

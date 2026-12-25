@@ -119,7 +119,12 @@ export class FileStore {
     return this.state.memory;
   }
 
-  updateMemory({ watchlist, preferredCaliber, priority, recall }) {
+  updateMemory({ watchlist, preferredCaliber, priority, recall, instructions }) {
+    if (typeof instructions === 'string') {
+      if (instructions.length > 600) throw Object.assign(new Error('研究偏好最多 600 字'), { statusCode: 400 });
+      this.state.memory.instructions = instructions.trim();
+      priority = 'auto';
+    }
     if (['auto', 'cash', 'event', 'value'].includes(priority)) this.state.memory.priority = priority;
     if (typeof recall === 'boolean') this.state.memory.recall = recall;
     if (Array.isArray(watchlist)) {

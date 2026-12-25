@@ -5,7 +5,7 @@
  * sector/macro questions ("AI制药板块有哪些机会") to the flexible Agent Loop.
  */
 
-import { adaptTracks } from './revisit.mjs';
+import { adaptTracks, applyPreferences } from './revisit.mjs';
 import * as fuyao from '../providers/fuyao.mjs';
 import * as ifind from '../providers/ifind.mjs';
 import { routeArchetype } from './archetypeRouter.mjs';
@@ -259,7 +259,7 @@ export function planResearchTracks({ goal = '', mode = 'fast', hasExplicitPeers 
   };
 }
 
-export async function runParallelBlackboard({ thread, goal, mode = 'fast', faultMode = 'normal', onProgress = null }) {
+export async function runParallelBlackboard({ thread, goal, instructions = '', mode = 'fast', faultMode = 'normal', onProgress = null }) {
   const t0 = Date.now();
   const isDeep = mode === 'deep';
   const emit = msg => {
@@ -301,6 +301,7 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
   const path = thread.researchPath ||= { changes: [] };
   path.intent = plan.intentLabel;
   path.changes.push(...adaptTracks(plan, path.priority));
+  path.changes.push(...applyPreferences(plan, instructions));
   const peerLabel = explicitPeers.length ? `（对比 ${explicitPeers.map(p => p.name).join('、')}）` : '';
   emit(`已锁定 ${targetName}${peerLabel}｜${plan.rationale}...`);
 
