@@ -637,12 +637,6 @@ function renderComposerAssist() {
       prompt: a.actionPrompt || `请进一步核验：${a.title}`,
       isFollowup: true
     }));
-  } else if (!state.activeThread) {
-    predictions = [
-      { label: '昭衍新药 · 扣非与猴价重估', prompt: '分析昭衍新药(603127.SH)扣非主业与生物资产剪刀差、当前市值已计价预期与资金走势', isFollowup: false },
-      { label: '茅台 vs 五粮液 · 双股对比', prompt: '对比贵州茅台和五粮液的估值、盈利质量、现金流与主力资金结构', isFollowup: false },
-      { label: '选出高ROE主力净流入医药股', prompt: '帮我找出ROE大于15%且今日主力资金净流入的医药股', isFollowup: false }
-    ];
   }
 
   if (!predictions.length) {
@@ -741,9 +735,10 @@ function renderThesisWatch() {
   const mem = state.memory;
   if (!mem) return;
   const thresh = mem.proactivePreferences?.silenceThresholdPct ?? 2.0;
-  $('silenceThreshBadge').textContent = `波动阈值 ±${thresh}%`;
+  $('silenceThreshBadge').textContent = `±${thresh}%`;
   if ($('memorySummaryLine')) {
-    $('memorySummaryLine').textContent = `看重口径：${mem.preferredCaliber || '默认估值与现金流口径'}`;
+    $('memorySummaryLine').textContent = '';
+    $('memorySummaryLine').classList.add('hidden');
   }
 
   const q = state.searchQuery.toLowerCase();
@@ -1331,12 +1326,11 @@ function renderArtifact() {
   const badgeArea = $('memoMetaBadges');
   if (badgeArea) {
     if (rep) {
-      const modeLabel = rep.mode === 'deep' ? '深度研报' : '快速研判';
-      const archTag = rep.archetype?.shortTag ? `<span class="badge badge-muted">${escapeHtml(rep.archetype.shortTag)}</span>` : '';
-      const scoreTag = rep.criticGate ? `<span class="badge ${rep.criticGate.fullyClean ? 'badge-ok' : 'badge-warn'}">${rep.criticGate.fullyClean ? `✓ ${rep.criticGate.coveragePct}%` : '⚠ 降级'}</span>` : '';
-      badgeArea.innerHTML = `<span class="badge ${rep.mode === 'deep' ? 'badge-run' : 'badge-muted'}">${modeLabel}</span>${archTag}${scoreTag}`;
+      const modeLabel = rep.mode === 'deep' ? '深度简报' : '概念简报';
+      const warnTag = rep.degraded ? '<span class="badge badge-warn">部分数据受限</span>' : '';
+      badgeArea.innerHTML = `<span class="badge ${rep.mode === 'deep' ? 'badge-run' : 'badge-muted'}">${modeLabel}</span>${warnTag}`;
     } else {
-      badgeArea.innerHTML = '<span class="micro" style="font-weight:600;letter-spacing:0.03em;">买方投研简报</span>';
+      badgeArea.innerHTML = '<span class="micro" style="font-weight:600;letter-spacing:0.02em;">概念研究工作台</span>';
     }
   }
 
@@ -1355,12 +1349,61 @@ function renderArtifact() {
       box.innerHTML = '<div class="empty-box" style="padding:10px 0 4px;">正在生成买方简报...</div>';
       return;
     }
+    const welcomeScenarios = [
+      {
+        tag: '看主线故事',
+        title: '这只票现在在炒什么概念？',
+        desc: '寒武纪的国产算力故事讲到哪一步了，股价是不是提前涨完了？',
+        prompt: '寒武纪现在在炒什么国产算力故事？股价有没有把未来预期提前涨完？',
+        icon: '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg>'
+      },
+      {
+        tag: '热门二选一',
+        title: '两只热门股到底选哪个？',
+        desc: '茅台和五粮液现在谁更划算？各自买的是确定性还是反弹？',
+        prompt: '对比贵州茅台和五粮液，现在谁更划算？各自的赚钱成色和主力资金态度有什么区别？',
+        icon: '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>'
+      },
+      {
+        tag: '一键排雷',
+        title: '利润有没有水分、该防啥坑？',
+        desc: '看看昭衍新药赚的钱是真主业还是涨价浮盈，普通人最该防什么？',
+        prompt: '帮我看看昭衍新药(603127.SH)赚的钱是不是真靠主业，现在有没有估值透支或业绩水分的坑？',
+        icon: '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>'
+      },
+      {
+        tag: '灵感选股',
+        title: '找大资金正在买的绩优股',
+        desc: '用大白话按条件挑一批赚钱稳、最近资金在流入的医药股',
+        prompt: '帮我找出ROE大于15%且今日主力资金净流入的医药股',
+        icon: '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>'
+      }
+    ];
     box.innerHTML = `
-      <div class="empty-box">
-        <div style="font-size:17px;font-weight:700;color:var(--ink);margin-bottom:6px;">今天想看穿哪家公司的定价逻辑？</div>
-        <div class="micro" style="line-height:1.7;">说出或输入任意 A 股名称、两只股票对比，或直接用自然语言条件选股。我会动态规划所需数据，讲清市场正在交易的故事、倒推当前股价提前算了多少预期，并用财报与资金为你排雷验证。</div>
+      <div class="welcome-hero">
+        <div class="welcome-kicker">A股概念研究助手</div>
+        <h2 class="welcome-title">输入股票或概念，15 秒看懂它在涨什么</h2>
+        <div class="welcome-sub">不说晦涩术语，直接给你核心概念主线、价格贵不贵、大资金风向和最该防的坑。</div>
+        <div class="welcome-grid">
+          ${welcomeScenarios.map((sc, i) => `
+            <button type="button" class="welcome-card" data-welcome-idx="${i}">
+              <div class="welcome-card-top">
+                <span class="welcome-card-ico">${sc.icon}</span>
+                <span class="welcome-card-tag">${escapeHtml(sc.tag)}</span>
+              </div>
+              <div class="welcome-card-title">${escapeHtml(sc.title)}</div>
+              <div class="welcome-card-desc">${escapeHtml(sc.desc)}</div>
+            </button>
+          `).join('')}
+        </div>
       </div>
     `;
+    box.querySelectorAll('[data-welcome-idx]').forEach(btn => {
+      btn.onclick = () => {
+        const sc = welcomeScenarios[Number(btn.dataset.welcomeIdx)];
+        if (sc) startResearch(sc.prompt);
+      };
+    });
     return;
   }
   $('mobileOpenInspectorWrap')?.classList.remove('hidden');
@@ -1434,10 +1477,9 @@ function renderArtifact() {
   const risks = rep.risks?.length ? rep.risks : (rep.bearPoints || []).map(p => ({ title: '风险制约', kind: 'UNCERTAINTY', text: p.text, evidenceIds: p.evidenceIds }));
   const renderBlufCard = item => `
     <li class="bluf-item">
-      <div class="item-meta-row">
+      <div class="item-meta-row" style="margin-bottom:3px;">
         <div class="item-meta-left">
-          <strong>${escapeHtml(item.title || '要点')}</strong>
-          ${kindTagHtml(item.kind)}
+          <strong style="font-size:13.5px;color:var(--ink);">${escapeHtml(item.title || '要点')}</strong>
         </div>
         <div class="item-meta-right">${citesHtml(item.evidenceIds)}</div>
       </div>
@@ -1446,12 +1488,12 @@ function renderArtifact() {
   `;
   const blufHtml = (drivers.length || risks.length)
     ? `<div class="bluf-grid">
-        <div class="bluf-box">
-          <h4><span class="dot-bull"></span>看好理由</h4>
+        <div class="bluf-box bluf-bull">
+          <h4><span class="dot-bull"></span>看多理由</h4>
           <ul class="bluf-list">${drivers.slice(0, 3).map(renderBlufCard).join('') || '<li class="micro">暂无</li>'}</ul>
         </div>
-        <div class="bluf-box">
-          <h4><span class="dot-bear"></span>要防的坑</h4>
+        <div class="bluf-box bluf-bear">
+          <h4><span class="dot-bear"></span>避坑提醒</h4>
           <ul class="bluf-list">${risks.slice(0, 3).map(renderBlufCard).join('') || '<li class="micro">暂无</li>'}</ul>
         </div>
       </div>`
@@ -1685,36 +1727,97 @@ function renderArtifact() {
       })()
     : '';
 
-  // Concept-first Retail Story Card (Visual stage meter + bite-sized narrative + clean tag hierarchy)
+  // Concept-first Retail Hero Card + 3 Visual Pulse Signals (Price Temp / Money Flow / Next Watch)
   const ms = rep.marketStory;
   const storyBullets = ms?.narrative
     ? ms.narrative
         .split(/(?<=[。！？])\s*/)
         .map(s => s.trim())
         .filter(Boolean)
-        .slice(0, 4)
     : [];
+  const leadSentence = storyBullets[0] || ms?.narrative || '';
+  const extraDetailText = [
+    storyBullets.length > 1 ? storyBullets.slice(1).join('') : '',
+    rep.priceInHeadline ? `价格预期：${fmtNumText(rep.priceInHeadline)}` : ''
+  ].filter(Boolean);
+
+  // Derive 3 intuitive retail visual pulse signals
+  const derivePriceSignal = () => {
+    const txt = `${rep.priceInHeadline || ''} ${rep.headline || ''}`;
+    const midUpside = rep.valuationModel?.scenarios?.[1]?.upsidePct;
+    if (/不算便宜|偏贵|透支|提前.*算|提前.*涨|高估|偏高|不便宜|容错率较低/.test(txt) || (midUpside != null && midUpside <= -10)) {
+      return { label: '预期打得偏满', tone: 'hot', note: '好消息已涨进股价不少' };
+    }
+    if (/便宜|低估|折价|安全垫|偏保守|性价比较高/.test(txt) || (midUpside != null && midUpside >= 18)) {
+      return { label: '相对有安全垫', tone: 'cool', note: '市场预期给得偏克制' };
+    }
+    return { label: '估值处观察区', tone: 'neutral', note: '不算便宜，靠业绩兑现' };
+  };
+
+  const deriveFlowSignal = () => {
+    const net5d = cf?.net5dYi;
+    const trendTxt = rep.technicalView?.trendStatus || tech?.trend_grade || '';
+    if (net5d != null) {
+      if (net5d > 0.3) return { label: '大资金在进场', tone: 'hot', note: `近5日主力净流入 +${net5d}亿` };
+      if (net5d < -0.3) return { label: '大资金在撤退', tone: 'cool', note: `近5日主力净流出 ${Math.abs(net5d)}亿` };
+      return { label: '资金观望拉锯', tone: 'neutral', note: `近5日主力小幅波动 ${net5d >= 0 ? '+' : '−'}${Math.abs(net5d)}亿` };
+    }
+    if (/强势|走强|偏强/.test(trendTxt)) return { label: '短线偏强势', tone: 'hot', note: trendTxt };
+    if (/回调|偏弱|弱势/.test(trendTxt)) return { label: '短线在消化', tone: 'cool', note: trendTxt };
+    return { label: '筹码横盘观望', tone: 'neutral', note: trendTxt || '等待明确方向信号' };
+  };
+
+  const priceSig = derivePriceSignal();
+  const flowSig = deriveFlowSignal();
+  const watchShort = (ms?.nextCatalyst || rep.forwardScenario?.keyMilestones || '重点盯下一季财报与行业订单兑现')
+    .replace(/^接下来\s*/, '')
+    .slice(0, 34);
+
   const primaryConceptTag = rep.archetype?.shortTag || rep.primaryRegime?.type || '';
   const storyHtml = (ms && (ms.theme || ms.narrative))
-    ? `<div class="story-card">
+    ? `<div class="story-card concept-hero">
         <div class="story-head">
-          <span class="story-kicker">核心概念主线</span>
+          <span class="story-kicker">核心概念名片</span>
           <div class="btn-row" style="gap:6px;flex-wrap:wrap;">
             ${primaryConceptTag ? `<span class="concept-chip">${escapeHtml(primaryConceptTag)}</span>` : ''}
             ${ms.marketStage ? `<span class="story-stage">${escapeHtml(ms.marketStage)}</span>` : ''}
           </div>
         </div>
-        ${ms.theme ? `<div class="story-theme">${escapeHtml(ms.theme)}</div>` : ''}
+        ${ms.theme ? `<div class="concept-hero-title">${escapeHtml(ms.theme)}</div>` : ''}
+        ${leadSentence ? `<div class="concept-lead">${escapeHtml(leadSentence)}</div>` : ''}
         ${renderStageMeterHtml(ms.marketStage)}
-        ${storyBullets.length > 1
-          ? `<ul class="story-points">${storyBullets.map(b => `<li>${escapeHtml(b)}</li>`).join('')}</ul>`
-          : (ms.narrative ? `<div class="story-body">${escapeHtml(ms.narrative)}</div>` : '')}
-        ${(ms.nextCatalyst || ms.evidenceIds?.length) ? `<div class="story-catalyst" style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-          <div style="flex:1;min-width:200px;">${ms.nextCatalyst ? `<strong>接下来盯什么：</strong>${escapeHtml(ms.nextCatalyst)}` : ''}</div>
-          ${ms.evidenceIds?.length ? `<div class="btn-row" style="gap:4px;">${citesHtml(ms.evidenceIds)}</div>` : ''}
-        </div>` : ''}
+
+        <div class="pulse-grid">
+          <div class="pulse-card pulse-${priceSig.tone}">
+            <div class="pulse-kicker">现在贵不贵</div>
+            <div class="pulse-val">${escapeHtml(priceSig.label)}</div>
+            <div class="pulse-note">${escapeHtml(priceSig.note)}</div>
+          </div>
+          <div class="pulse-card pulse-${flowSig.tone}">
+            <div class="pulse-kicker">大资金风向</div>
+            <div class="pulse-val">${escapeHtml(flowSig.label)}</div>
+            <div class="pulse-note">${escapeHtml(flowSig.note)}</div>
+          </div>
+          <div class="pulse-card pulse-watch">
+            <div class="pulse-kicker">接下来盯什么</div>
+            <div class="pulse-val pulse-val-sm">${escapeHtml(watchShort)}${(ms?.nextCatalyst || '').length > 34 ? '…' : ''}</div>
+          </div>
+        </div>
+
+        ${extraDetailText.length ? `
+          <details class="concept-more">
+            <summary>
+              <span>展开完整白话解读与价格逻辑</span>
+              <span class="btn-row" style="gap:4px;">${citesHtml(ms.evidenceIds)}</span>
+            </summary>
+            <div class="concept-more-body">
+              ${extraDetailText.map(p => `<p>${escapeHtml(p)}</p>`).join('')}
+              ${ms.nextCatalyst ? `<p><strong>核心观察节点：</strong>${escapeHtml(ms.nextCatalyst)}</p>` : ''}
+            </div>
+          </details>
+        ` : ''}
       </div>`
-    : '';
+    : (priceInHtml || '');
 
   // Screening / Head-to-Head Compare: show peerTable prominently in L1; otherwise keep heavy financial & technical details cleanly folded in L2!
   const isCompareOrScreen = Boolean(rep.peerTable?.rows?.length && /对比|vs|PK|筛选|找出|选出|帮我找|ROE|大于|小于/i.test(t.goal || ''));
@@ -1741,7 +1844,6 @@ function renderArtifact() {
     <h3 class="report-headline">${escapeHtml(rep.headline)}</h3>
     ${stampHtml}
     ${storyHtml}
-    ${priceInHtml}
     ${isCompareOrScreen ? peerHtml : ''}
     ${blufHtml}
     ${l2TechDrawer}
