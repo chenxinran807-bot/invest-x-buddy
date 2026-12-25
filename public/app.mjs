@@ -1323,6 +1323,11 @@ function renderArtifact() {
   const isTracked = Boolean(rep?.targetThscode && state.memory?.theses?.some(x => x.thscode === rep.targetThscode));
   $('pinThesisBtn').textContent = isTracked ? '已跟踪 ✓' : '加入跟踪';
 
+  const topActions = $('memoTopActions');
+  if (topActions) {
+    topActions.classList.toggle('hidden', !rep);
+  }
+
   const badgeArea = $('memoMetaBadges');
   if (badgeArea) {
     if (rep) {
@@ -1330,7 +1335,7 @@ function renderArtifact() {
       const warnTag = rep.degraded ? '<span class="badge badge-warn">部分数据受限</span>' : '';
       badgeArea.innerHTML = `<span class="badge ${rep.mode === 'deep' ? 'badge-run' : 'badge-muted'}">${modeLabel}</span>${warnTag}`;
     } else {
-      badgeArea.innerHTML = '<span class="micro" style="font-weight:600;letter-spacing:0.02em;">概念研究工作台</span>';
+      badgeArea.innerHTML = '';
     }
   }
 
@@ -1381,17 +1386,15 @@ function renderArtifact() {
     ];
     box.innerHTML = `
       <div class="welcome-hero">
-        <div class="welcome-kicker">A股概念研究助手</div>
         <h2 class="welcome-title">输入股票或概念，15 秒看懂它在涨什么</h2>
         <div class="welcome-sub">不说晦涩术语，直接给你核心概念主线、价格贵不贵、大资金风向和最该防的坑。</div>
         <div class="welcome-grid">
           ${welcomeScenarios.map((sc, i) => `
             <button type="button" class="welcome-card" data-welcome-idx="${i}">
-              <div class="welcome-card-top">
+              <div class="welcome-card-title">
                 <span class="welcome-card-ico">${sc.icon}</span>
-                <span class="welcome-card-tag">${escapeHtml(sc.tag)}</span>
+                <span>${escapeHtml(sc.title)}</span>
               </div>
-              <div class="welcome-card-title">${escapeHtml(sc.title)}</div>
               <div class="welcome-card-desc">${escapeHtml(sc.desc)}</div>
             </button>
           `).join('')}
