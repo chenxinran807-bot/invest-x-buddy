@@ -687,3 +687,35 @@ test('19. 管理员监控台鉴权与跨租户聚合脱敏：口令防时序校�
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+import { resolvePlan, refillModel } from '../server/engine/valuationPlan.mjs';
+import { getActiveValuationModels, valuationTitle } from '../public/valuation.mjs';
+
+test('旧报告只有情景文字时不承诺编辑和导出', () => {
+  assert.equal(valuationTitle({ forwardScenario: { coreFactor: '订单' } }), '未来 1–3 年情景推演');
+  assert.deepEqual(getActiveValuationModels({ valuationModel: { available: true, inputs: {} } }), []);
+});
+
+test('补查按证券代码匹配同一行，只有有效基准才能提供工作表', () => {
+  const text = '|证券代码|总市值(亿元)|营业收入TTM(亿元)|\n|---|---|---|\n|600002.SH|300|30|\n|600001.SH|500|80|';
+  const ev = { tool: 'ifind_valuation_inputs', quality: 'OK', args: { thscode: '600001.SH' }, raw: { payload: { text } } };
+  const model = refillModel([ev], '600001.SH', '样例');
+  assert.equal(model.inputs.marketCapYi, 500);
+  assert.equal(model.inputs.baseRevTtmYi, 80);
+  const plan = resolvePlan({ mode: 'worksheet', expand: true }, [model]);
+  assert.equal(plan.expand, true);
+  assert.match(valuationTitle({ valuationPlan: plan, valuationModels: plan.models }), /Excel/);
+  assert.equal(refillModel([{ ...ev, quality: 'FAILED' }], '600001.SH'), null);
+  ev.raw.payload.text = text.replace('TTM', '单季度');
+  assert.equal(refillModel([ev], '600001.SH'), null);
+});
+
+test('模型可放弃测算，数据不足时强制回退', () => {
+  const model = computeValuationModel({ marketCapYi: 500, revenueAnnualYi: 80 });
+  for (const mode of ['qualitative', 'none']) {
+    assert.deepEqual(resolvePlan({ mode }, [model], {}).models, []);
+  }
+  const fallback = resolvePlan({ mode: 'worksheet' }, []);
+  assert.equal(fallback.mode, 'qualitative');
+  assert.match(fallback.reason, /信息不足/);
+});

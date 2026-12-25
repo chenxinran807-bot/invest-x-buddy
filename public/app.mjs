@@ -1,3 +1,4 @@
+import { getActiveValuationModels, valuationTitle } from './valuation.mjs';
 const $ = id => document.getElementById(id);
 
 const MODEL_PREF_KEY = 'invest_x_buddy_model_pref_v1';
@@ -1165,13 +1166,6 @@ function renderSensitivityGridBodyHtml(matrix) {
   `).join('');
 }
 
-function getActiveValuationModels(rep) {
-  const list = Array.isArray(rep?.valuationModels) && rep.valuationModels.length > 0
-    ? rep.valuationModels.filter(m => m?.available && m.inputs)
-    : (rep?.valuationModel?.available && rep.valuationModel.inputs ? [rep.valuationModel] : []);
-  return list;
-}
-
 function renderValuationSandboxHtml(rep, threadId) {
   const models = getActiveValuationModels(rep);
   if (!models.length) return '';
@@ -1573,24 +1567,25 @@ function renderArtifact() {
     : '';
 
   // L2 Drawer A: Interactive Valuation Sandbox + Live Editable Sensitivity Excel Sheet
-  const vm = rep.valuationModel;
   const vmModels = getActiveValuationModels(rep);
-  const baseSc = vm?.scenarios?.[1];
+  const baseSc = vmModels[0]?.scenarios?.[1];
   const l2ValPreview = baseSc
     ? `${vmModels.length > 1 ? `${vmModels.length}只标的 · ` : ''}中性 ${baseSc.upsidePct >= 0 ? `+${baseSc.upsidePct}%` : `−${Math.abs(baseSc.upsidePct)}%`} · 可改表格`
-    : '自己调假设测算';
-  const asksValExplicit = Boolean(rep.autoExpandSandbox) || /(估值|市盈率|PE|贵不贵|便宜|Price-?in|测算|空间|敏感性|九宫格|表格|excel)/i.test(t.goal || '');
-  const l2ValuationDrawer = (vmModels.length > 0 || rep.forwardScenario)
+    : '查看推演';
+  const asksValExplicit = rep.autoExpandSandbox === true;
+  const note = rep.valuationPlan?.reason || (!hasModels && !rep.valuationPlan ? '这份报告没有可核实的测算基准，仅展示文字推演。' : '');
+  const l2ValuationDrawer = (hasModels || rep.forwardScenario || note)
     ? `<details id="valDrawer" class="l2-drawer" ${asksValExplicit ? 'open' : ''}>
         <summary>
-          <span>可编辑估值与敏感性工作表（支持导出 Excel）</span>
+          <span>${valuationTitle(rep)}</span>
           <span class="l2-summary-right"><span class="l2-preview">${escapeHtml(l2ValPreview)}</span></span>
         </summary>
         <div class="l2-body">
+          ${note ? `<p class="micro">${escapeHtml(note)}</p>` : ''}
           ${renderValuationSandboxHtml(rep, t.id)}
           ${rep.forwardScenario ? `<div class="analysis-card" style="margin-top:12px;">
             <div class="item-meta-row" style="margin-bottom:2px;">
-              <div class="item-meta-left"><strong>未来 1–3 年故事兑现推演</strong> ${kindTagHtml('INFERENCE')}</div>
+              <div class="item-meta-left"><strong>关键假设与观察信号</strong> ${kindTagHtml('INFERENCE')}</div>
               <div class="item-meta-right">${citesHtml(rep.forwardScenario.evidenceIds)}</div>
             </div>
             <div class="analysis-row"><strong>核心胜负手：</strong>${escapeHtml(rep.forwardScenario.coreFactor || '')}</div>

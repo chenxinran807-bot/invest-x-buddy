@@ -1,3 +1,4 @@
+import { resolvePlan, refillModel } from './valuationPlan.mjs';
 import { evaluateGoalCompliance } from './compliance.mjs';
 import { computeContextMetrics, applyToolResultClearing, compactMessages } from './context.mjs';
 import { callLLM } from './llm.mjs';
@@ -37,7 +38,8 @@ const SYSTEM_PROMPT = `你是「同花顺 iFinD · 投资 X Buddy」——一位
 1. 若上下文已提供【结构化研究黑板（Blackboard）】，其中的行情、近期新闻（已过滤超 90 天旧闻）、公告、财报、机构一致预期、确定性估值推演和主力资金均已核验完成：
    - 严禁篡改黑板数字，严禁错读报告期，严禁把超 90 天旧闻包装成最新催化；必须引用对应的证据编号（如 E1、E2）。
    - 若为多标的对比（isHeadToHeadCompare=true），先用大白话讲清两家公司各自在市场里代表什么不同故事与定位，再对比核心差异。
-   - **估值测算铁律**：所有情景推演必须严格基于黑板中的**真实总市值（亿元）与真实 TTM 营收/利润**，**严禁将市值虚拟折算成“100份”传入 quant_valuation_model 或用假想份额替代真实亿元市值**；若用户要求看多组合敏感性/九宫格表格，除简短文字结论外，系统会自动生成可编辑联动敏感性工作表与带活公式的 Excel，你只需在文字中给出清晰对照表（Markdown 表格）与核心分歧即可。
+   - **估值测算铁律**：所有情景推演必须严格基于黑板中的**真实总市值（亿元）与真实 TTM 营收/利润**，**严禁将市值虚拟折算成“100份”传入 quant_valuation_model 或用假想份额替代真实亿元市值**。
+   - 根据本轮问题自主选择 valuationPlan。无需估值用 none，定性推演用 qualitative，适合用营收增速、净利率和退出市盈率测算时用 worksheet。需要测算但缺基准时，可调用 ifind_valuation_inputs 补查，仍不足则定性说明缺口。可通过 quant_valuation_model 调整情景假设。不要承诺表格或导出，不编造数字。非测算问题不强制推演，forwardScenario 可为 null。
    - 若用户提出条件选股诉求，请调用 ifind_screen_securities 获取客观候选清单，将前 8 只候选填入 peerTable（第一列写「简称 (代码)」）。
 2. 严守合规红线：严禁输出确定性涨跌预测、收益承诺或直接买卖/点位/仓位/评级指令（不得出现“建议买入/卖出/建仓/止损位设在/目标价为/推荐买入/稳赚/明天必涨”等表述）。
 3. 若存在异常/缺失/过期/降级证据，必须用大白话坦诚说明缺口，严禁基于异常字段输出正常结论。
@@ -69,9 +71,10 @@ const SYSTEM_PROMPT = `你是「同花顺 iFinD · 投资 X Buddy」——一位
   "hiddenFindings": [
     { "title": "容易忽略的真相(6-10字)", "kind": "FACT", "text": "1-2句大白话点破普通人容易看走眼的财报或资金细节", "evidenceIds": ["E4"] }
   ],
+  "valuationPlan": { "mode": "none | qualitative | worksheet 三选一", "reason": "一句话解释选择或数据缺口", "expand": false },
   "forwardScenario": {
     "coreFactor": "未来1-3年决定公司能不能兑现故事的最核心一件事",
-    "quantEstimate": "用通俗话解释保守/中性/乐观三种假设下未来3年大概对应什么估值水平（标注为情景假设，非收益承诺）",
+    "quantEstimate": "按所选方法解释情景，定性时只谈业务变化（标注为情景假设，非收益承诺）",
     "keyMilestones": "未来几个季度盯哪 1-2 个信号就知道故事成不成",
     "evidenceIds": ["E3", "E5"]
   },
@@ -262,7 +265,7 @@ export class ResearchHarness {
               thread.messages.push({
                 role: 'user',
                 _pinned: true,
-                content: `【系统已按问题动态规划并核验的初始黑板（已归档至证据台账，严禁篡改数值或重复调已查过的同类工具）】\n${JSON.stringify(bbRes.blackboard)}\n\n自主补查决策指引：
+                content: `【系统已按问题动态规划并核验的初始黑板（已归档至证据台账，严禁篡改数值或重复查询已有有效结果，缺失的估值基准可用 ifind_valuation_inputs 补查）】\n${JSON.stringify(bbRes.blackboard)}\n\n自主补查决策指引：
 - 如果以上黑板数据已经足够回答用户的核心问题，请直接输出最终的严格 JSON 买方简报（不要无意义调工具浪费时间）；
 - 如果你在分析中发现黑板里尚未覆盖的关键缺口（例如用户问到了具体行业事件、大单催化、宏观景气 EDB、同业对比、机构调研或需查证财报/公告原文细节），请先自主调用 1–2 个补充工具核验，然后再产出最终 JSON 简报！`
               });
@@ -681,6 +684,7 @@ export class ResearchHarness {
         fuyao_notice_list: '梳理近期交易所公告',
         quant_valuation_model: '运行确定性三档估值与 Price-in 模型',
         subagent_peer_and_industry: '横向对比同业估值并检索行业景气度',
+        ifind_valuation_inputs: '补查总市值和近一年营收',
         ifind_capital_flow: '核查近期主力资金流向与融资变化',
         ifind_institutional_research: '查阅上市公司机构调研与互动问答',
         ifind_screen_securities: '按条件筛选全市场 A 股候选标的',
@@ -948,8 +952,8 @@ export class ResearchHarness {
     const valEv = [...thread.evidence].reverse().find(e => e.tool === 'fuyao_valuation_snapshot' && e.raw?.items?.[0]);
     const latestQuantEv = [...thread.evidence].reverse().find(e => e.tool === 'quant_valuation_model' && e.raw?.available);
 
-    const targetThscode = parsed.targetThscode || bb?.targetThscode || quoteEv?.raw?.items?.[0]?.thscode || valEv?.raw?.items?.[0]?.thscode || prevReport?.targetThscode || null;
-    const targetName = parsed.targetName || bb?.targetName || valEv?.raw?.items?.[0]?.name || prevReport?.targetName || targetThscode || '研究标的';
+    const targetThscode = bb?.targetThscode || parsed.targetThscode || quoteEv?.raw?.items?.[0]?.thscode || valEv?.raw?.items?.[0]?.thscode || prevReport?.targetThscode || null;
+    const targetName = bb?.targetName || parsed.targetName || valEv?.raw?.items?.[0]?.name || prevReport?.targetName || targetThscode || '研究标的';
 
     const alphaVerifications = Array.isArray(parsed.alphaVerifications) && parsed.alphaVerifications.length > 0
       ? parsed.alphaVerifications
@@ -1007,10 +1011,12 @@ export class ResearchHarness {
       });
     }
 
+    const baseline = bb?.valuationModel?.available ? bb.valuationModel
+      : refillModel(thread.evidence, bb?.targetThscode || targetThscode, targetName);
     const safeValuationModel = selectSafeValuationModel({
-      bbModel: bb?.valuationModel || null,
-      latestQuantEv,
-      prevModel: prevReport?.valuationModel || null,
+      bbModel: baseline,
+      latestQuantEv: baseline?.available && latestQuantEv?.args?.targetThscode === baseline.targetThscode ? latestQuantEv : null,
+      prevModel: !bb && prevReport?.targetThscode === targetThscode ? prevReport?.valuationModel : null,
       knownMarketCapYi: bb?.ifindFundamentals?.marketCapYi ?? bb?.valuationModel?.inputs?.marketCapYi ?? prevReport?.valuationModel?.inputs?.marketCapYi ?? null,
       targetName,
       targetThscode
@@ -1018,7 +1024,7 @@ export class ResearchHarness {
 
     const rawModels = Array.isArray(bb?.valuationModels) && bb.valuationModels.length > 0
       ? bb.valuationModels
-      : (Array.isArray(prevReport?.valuationModels) ? prevReport.valuationModels : []);
+      : (!bb && prevReport?.targetThscode === targetThscode && Array.isArray(prevReport?.valuationModels) ? prevReport.valuationModels : []);
     const valuationModels = [];
     const seenVmCodes = new Set();
     if (safeValuationModel?.available) {
@@ -1034,8 +1040,7 @@ export class ResearchHarness {
       }
     }
 
-    const activeQueryText = `${followUpQuestion || ''} ${thread.goal || ''}`;
-    const autoExpandSandbox = /(敏感性|九宫格|表格|excel|测算|情景|市盈率组合|净利率.*市盈率|退出市盈率)/i.test(activeQueryText);
+    const { models, ...valuationPlan } = resolvePlan(parsed.valuationPlan, safeValuationModel?.available ? valuationModels : [], parsed.forwardScenario);
 
     const report = {
       mode: thread.mode || 'fast',
@@ -1049,14 +1054,15 @@ export class ResearchHarness {
       qaHistory: qaHistory.slice(0, 8),
       primaryRegime: parsed.primaryRegime || prevReport?.primaryRegime || null,
       priceInHeadline: parsed.priceInHeadline || safeValuationModel?.reversePriceIn?.verdict || '',
-      valuationModel: safeValuationModel,
-      valuationModels,
-      autoExpandSandbox,
+      valuationModel: models[0] || null,
+      valuationModels: models,
+      valuationPlan,
+      autoExpandSandbox: !!valuationPlan.expand,
       financialTrend: bb?.financialTrend || prevReport?.financialTrend || null,
       capitalFlow: bb?.capitalFlow || prevReport?.capitalFlow || null,
       anomalies: bb?.anomalies || prevReport?.anomalies || [],
       hiddenFindings,
-      forwardScenario: parsed.forwardScenario || null,
+      forwardScenario: valuationPlan.mode === 'none' ? null : parsed.forwardScenario || null,
       technicalView: parsed.technicalView || null,
       technicals,
       summary: parsed.summary || '',

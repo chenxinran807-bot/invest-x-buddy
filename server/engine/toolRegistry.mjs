@@ -193,6 +193,20 @@ export class LiveToolRegistry {
         handler: async (args, faultMode) => runPeerAndIndustrySubagent({ ...args, faultMode })
       },
       {
+        name: 'ifind_valuation_inputs',
+        provider: 'iFinD MCP',
+        permission: 'READ_STANDARD',
+        estCostCny: 0.005,
+        description: '按证券代码补查真实总市值、TTM营业收入和净利润。仅在需要测算且基准不全时调用。',
+        parameters: { type: 'object', properties: { thscode: { type: 'string' } }, required: ['thscode'] },
+        handler: async ({ thscode }) => {
+          if (!/^[0-9]{6}[.](SH|SZ|BJ)$/.test(thscode)) throw new Error('请核对证券代码');
+          return ifind.callIfindTool('get_security_indicators', {
+            market: 'A股', query: thscode + ' 证券代码 总市值 TTM营业收入 TTM归属于母公司所有者的净利润'
+          });
+        }
+      },
+      {
         name: 'ifind_capital_flow',
         provider: 'iFinD MCP',
         permission: 'READ_STANDARD',
