@@ -11,6 +11,7 @@ import { computeContextMetrics } from './server/engine/context.mjs';
 import { runThesisWatch } from './server/engine/thesisWatch.mjs';
 import { runTradeReview, ANONYMOUS_SAMPLE_TRADES } from './server/engine/tradeReview.mjs';
 import { computeValuationModel } from './server/engine/quantEngine.mjs';
+import { validateCustomBaseUrl, sanitizeModelName } from './server/engine/llm.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -152,10 +153,14 @@ async function readBody(req) {
   return parsed;
 }
 
-function getByokKeyFromReq(req, body) {
-  const fromHeader = String(req.headers['x-llm-api-key'] || '').trim();
-  if (fromHeader) return fromHeader;
-  return typeof body?.apiKeyOverride === 'string' ? body.apiKeyOverride.trim() : '';
+function getLlmOverrideFromReq(req, body) {
+  const fromHeaderKey = String(req.headers['x-llm-api-key'] || '').trim();
+  const apiKeyOverride = fromHeaderKey || (typeof body?.apiKeyOverride === 'string' ? body.apiKeyOverride.trim() : '');
+  const rawModel = String(req.headers['x-llm-model'] || body?.modelOverride || '').trim();
+  const rawBaseUrl = String(req.headers['x-llm-base-url'] || body?.baseUrlOverride || '').trim();
+  const modelOverride = rawModel ? sanitizeModelName(rawModel) : '';
+  const baseUrlOverride = rawBaseUrl ? validateCustomBaseUrl(rawBaseUrl) : '';
+  return { apiKeyOverride, modelOverride, baseUrlOverride };
 }
 
 function serializeThread(thread) {
@@ -221,10 +226,11 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/trades/review' && req.method === 'POST') {
       if (!checkRateLimit(req, 30)) return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
       const body = await readBody(req);
+      const llmOv = getLlmOverrideFromReq(req, body);
       const review = await runTradeReview({
         trades: body.trades || ANONYMOUS_SAMPLE_TRADES,
         rawText: body.rawText || '',
-        apiKeyOverride: getByokKeyFromReq(req, body)
+        ...llmOv
       });
       // Privacy guard: only cache anonymous demo sample globally; never persist user's private trade log for other visitors
       if (review.isAnonymousSample) {
@@ -235,15 +241,16 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/threads' && req.method === 'POST') {
       if (!checkRateLimit(req, 30)) {
-        return sendJson(res, 429, { error: '已触发单 IP 频控保护（30 次/小时），请在透视面板填入自有 API Key 或稍后再试。' });
+        return sendJson(res, 429, { error: '已触发单 IP 频控保护（30 次/小时），请在右上角设置中填入自有模型 Key 或稍后再试。' });
       }
       const body = await readBody(req);
+      const llmOv = getLlmOverrideFromReq(req, body);
       const thread = await harness.startResearch({
         goal: body.goal,
         mode: body.mode || 'fast',
         stopRules: body.stopRules || {},
         faultMode: body.faultMode || 'normal',
-        apiKeyOverride: getByokKeyFromReq(req, body),
+        ...llmOv,
         asyncRun: body.async !== false
       });
       return sendJson(res, 200, {
@@ -271,11 +278,12 @@ const server = http.createServer(async (req, res) => {
       if (action === 'followup' && req.method === 'POST') {
         if (!checkRateLimit(req, 40)) return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
         const body = await readBody(req);
+        const llmOv = getLlmOverrideFromReq(req, body);
         const thread = await harness.followUp({
           threadId,
           question: body.question,
           faultMode: body.faultMode || null,
-          apiKeyOverride: getByokKeyFromReq(req, body),
+          ...llmOv,
           asyncRun: body.async !== false
         });
         return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads() });
@@ -284,10 +292,11 @@ const server = http.createServer(async (req, res) => {
       if (action === 'approve' && req.method === 'POST') {
         if (!checkRateLimit(req, 40)) return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
         const body = await readBody(req);
+        const llmOv = getLlmOverrideFromReq(req, body);
         const thread = await harness.resolveApproval({
           threadId,
           decision: body.decision || 'approve',
-          apiKeyOverride: getByokKeyFromReq(req, body),
+          ...llmOv,
           asyncRun: body.async !== false
         });
         return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads() });
@@ -310,12 +319,13 @@ const server = http.createServer(async (req, res) => {
       if (action === 'restore' && req.method === 'POST') {
         if (!checkRateLimit(req, 30)) return sendJson(res, 429, { error: '已触发单 IP 频控保护，请稍后再试。' });
         const body = await readBody(req);
+        const llmOv = getLlmOverrideFromReq(req, body);
         const thread = await harness.restoreCheckpoint({
           threadId,
           ckptId: body.ckptId,
           resume: Boolean(body.resume),
           faultMode: body.faultMode || null,
-          apiKeyOverride: getByokKeyFromReq(req, body),
+          ...llmOv,
           asyncRun: body.async !== false
         });
         return sendJson(res, 200, { thread: serializeThread(thread), threads: store.listThreads() });

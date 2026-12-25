@@ -10,6 +10,48 @@ function redactSecrets(text, apiKey = '') {
   return out;
 }
 
+const PRIVATE_HOST_RE = /^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0|\[?::1\]?$|\[?fe80:|\[?fc00:|\[?fd00:|172\.(1[6-9]|2\d|3[01])\.)/i;
+
+/**
+ * Strict SSRF guard for user-supplied custom LLM Base URLs.
+ * Only permits public HTTPS endpoints; blocks loopback, RFC1918 private ranges, link-local metadata, and internal domains.
+ */
+export function validateCustomBaseUrl(rawUrl = '') {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch {
+    const err = new Error('自定义接口地址格式无效，请输入完整的 https:// 地址');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (parsed.protocol !== 'https:') {
+    const err = new Error('出于安全限制，自定义模型接口仅支持 https:// 协议');
+    err.statusCode = 400;
+    throw err;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (PRIVATE_HOST_RE.test(host) || host.endsWith('.local') || host.endsWith('.internal')) {
+    const err = new Error('不允许将模型接口指向本机或内网地址');
+    err.statusCode = 400;
+    throw err;
+  }
+  return s.replace(/\/+$/, '');
+}
+
+export function sanitizeModelName(rawModel = '') {
+  const s = String(rawModel || '').trim();
+  if (!s) return '';
+  if (!/^[A-Za-z0-9._:/-]{2,80}$/.test(s)) {
+    const err = new Error('模型名称格式无效（仅支持字母、数字及 . _ : / -）');
+    err.statusCode = 400;
+    throw err;
+  }
+  return s;
+}
+
 export async function callLLM({
   messages,
   tools = null,
@@ -19,11 +61,19 @@ export async function callLLM({
   reasoningEffort = null,
   jsonMode = false,
   apiKeyOverride = '',
+  modelOverride = '',
+  baseUrlOverride = '',
   signal = null
 }) {
-  const apiKey = apiKeyOverride || CONFIG.llmApiKey;
+  const cleanBaseUrl = baseUrlOverride ? validateCustomBaseUrl(baseUrlOverride) : CONFIG.llmBaseUrl;
+  const cleanModel = modelOverride ? sanitizeModelName(modelOverride) : CONFIG.llmModel;
+  const isCustomProvider = Boolean(baseUrlOverride && cleanBaseUrl !== CONFIG.llmBaseUrl);
+  const apiKey = apiKeyOverride || (isCustomProvider ? '' : CONFIG.llmApiKey);
+
   if (!apiKey) {
-    throw new Error('LLM_API_KEY 未配置（请在服务端环境或设置抽屉中填入 Key）');
+    throw new Error(isCustomProvider
+      ? '使用自定义接口地址时，请在「设置」中填写对应的 API Key'
+      : 'LLM_API_KEY 未配置（请在服务端环境或设置弹窗中填入 Key）');
   }
 
   // Only keep reasoning_content on active trailing tool-call turns (string-only, never null)
@@ -44,12 +94,16 @@ export async function callLLM({
   });
 
   const body = {
-    model: CONFIG.llmModel,
+    model: cleanModel,
     messages: cleanMessages,
     temperature,
     max_tokens: maxTokens
   };
-  if (reasoningEffort) body.reasoning_effort = reasoningEffort;
+  // Only pass reasoning_effort to models known to support it (k3.2 / o1 / o3 / o4 / gpt-5 / kimi-k2)
+  const supportsReasoningEffort = /(k3\.2|kimi-k2|o1|o3|o4|gpt-5)/i.test(cleanModel);
+  if (reasoningEffort && supportsReasoningEffort) {
+    body.reasoning_effort = reasoningEffort;
+  }
   if (jsonMode) body.response_format = { type: 'json_object' };
   if (tools && tools.length > 0) {
     body.tools = tools;
@@ -60,7 +114,9 @@ export async function callLLM({
     Authorization: `Bearer ${apiKey}`,
     'Content-Type': 'application/json'
   };
-  if (CONFIG.llmUserAgent) headers['User-Agent'] = CONFIG.llmUserAgent;
+  if (!isCustomProvider && CONFIG.llmUserAgent) {
+    headers['User-Agent'] = CONFIG.llmUserAgent;
+  }
 
   let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -75,7 +131,7 @@ export async function callLLM({
     if (signal) signal.addEventListener('abort', onExternalAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), 110000);
     try {
-      const res = await fetch(`${CONFIG.llmBaseUrl}/chat/completions`, {
+      const res = await fetch(`${cleanBaseUrl}/chat/completions`, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
@@ -100,6 +156,7 @@ export async function callLLM({
       return {
         message: choice.message,
         finishReason: choice.finish_reason,
+        modelUsed: cleanModel,
         usage,
         latencyMs,
         estCostCny

@@ -20,9 +20,57 @@
     </div>
     <div class="header-right">
       <button id="newThreadTopBtn" class="icon-btn">+ 新研究</button>
+      <button id="openSettingsBtn" class="icon-btn" aria-label="模型设置" title="模型与接口设置">⚙</button>
       <button id="toggleInspectorBtn" class="icon-btn desktop-only">透视</button>
     </div>
   </header>
+
+  <!-- Minimal Model Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-panel">
+      <div class="card-head" style="margin-bottom:10px;">
+        <h2 id="settingsModalTitle" style="font-size:14px;color:var(--ink);">模型设置</h2>
+        <button id="closeSettingsBtn" class="btn btn-xs">关闭</button>
+      </div>
+
+      <div class="seg-switch" style="margin-bottom:12px;">
+        <button id="modelModeDefaultBtn" class="seg-btn active" type="button">默认托管模型</button>
+        <button id="modelModeCustomBtn" class="seg-btn" type="button">自定义模型</button>
+      </div>
+
+      <div id="defaultModelPane" class="item-box" style="margin-bottom:12px;">
+        <div style="font-size:13px;font-weight:600;color:var(--ink);" id="defaultModelName">k3.2-flash（默认托管）</div>
+        <div class="micro" style="margin-top:4px;line-height:1.55;">已内置托管密钥，免配置即开即用，兼顾 20 秒级速度与买方深度分析。</div>
+      </div>
+
+      <div id="customModelPane" class="hidden" style="display:flex;flex-direction:column;gap:10px;margin-bottom:12px;">
+        <div class="btn-row" style="gap:5px;">
+          <button type="button" class="chip" data-preset="kimi">Kimi</button>
+          <button type="button" class="chip" data-preset="deepseek">DeepSeek</button>
+          <button type="button" class="chip" data-preset="openai">OpenAI</button>
+          <button type="button" class="chip" data-preset="openrouter">OpenRouter</button>
+        </div>
+        <label class="field-label">
+          <span>模型名称（Model）</span>
+          <input id="customModelInput" type="text" placeholder="如 deepseek-chat / gpt-4o / kimi-k2.5" spellcheck="false" />
+        </label>
+        <label class="field-label">
+          <span>接口地址（OpenAI 兼容 HTTPS Base URL）</span>
+          <input id="customBaseUrlInput" type="url" placeholder="https://api.deepseek.com/v1" spellcheck="false" />
+        </label>
+        <label class="field-label">
+          <span>API Key（仅存本地浏览器，服务端不落盘）</span>
+          <input id="customApiKeyInput" type="password" autocomplete="new-password" spellcheck="false" placeholder="sk-..." />
+        </label>
+      </div>
+
+      <div class="btn-row" style="justify-content:space-between;">
+        <button id="resetSettingsBtn" class="btn btn-xs" type="button">恢复默认</button>
+        <button id="saveSettingsBtn" class="btn btn-xs btn-primary" type="button">保存生效</button>
+      </div>
+      <div class="micro" style="margin-top:10px;line-height:1.5;">安全说明：自定义接口仅允许公网 HTTPS 地址；密钥仅存于当前浏览器本地，发起研究时通过加密请求头按需传递。</div>
+    </div>
+  </div>
 
   <!-- Mobile Slide-Over History Drawer -->
   <div id="historyDrawer" class="drawer-backdrop hidden">

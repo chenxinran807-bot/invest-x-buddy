@@ -12,6 +12,7 @@ import { analyzeTradesAgainstBars } from '../server/engine/tradeReview.mjs';
 import { routeArchetype } from '../server/engine/archetypeRouter.mjs';
 import { computeValuationModel, scanAnomalies, toNumInYi, extractIfindCapitalFlow, filterFreshNews } from '../server/engine/quantEngine.mjs';
 import { extractTargetCandidates, planResearchTracks } from '../server/engine/researchBoard.mjs';
+import { validateCustomBaseUrl, sanitizeModelName } from '../server/engine/llm.mjs';
 import { runCriticVerification } from '../server/engine/critic.mjs';
 import { compactMessages } from '../server/engine/context.mjs';
 import { formatReportLabel } from '../server/providers/fuyao.mjs';
@@ -471,4 +472,21 @@ test('13. 90天新闻时效硬校验与自然语言条件选股意图分流', ()
 
   const screenIntent = extractTargetCandidates('帮我找出ROE大于15%且主力资金净流入的医药股');
   assert.equal(screenIntent.isSectorOnly, true, '自然语言条件选股应分流至自主选股工具，不误锁单只股票');
+});
+
+test('14. 自定义模型设置安全校验：拦截 SSRF 内网/HTTP 地址与非法模型名，放行合法 HTTPS 端点', () => {
+  assert.equal(validateCustomBaseUrl('https://api.deepseek.com/v1/'), 'https://api.deepseek.com/v1');
+  assert.equal(sanitizeModelName('anthropic/claude-sonnet-4.5'), 'anthropic/claude-sonnet-4.5');
+
+  for (const badUrl of [
+    'http://api.openai.com/v1',
+    'https://127.0.0.1:8080/v1',
+    'https://localhost/v1',
+    'https://169.254.169.254/latest/meta-data',
+    'https://192.168.1.10/v1',
+    'https://internal.service.local/v1'
+  ]) {
+    assert.throws(() => validateCustomBaseUrl(badUrl), /https|内网|本机/i, `应拦截 SSRF 地址：${badUrl}`);
+  }
+  assert.throws(() => sanitizeModelName('bad model; rm -rf'), /无效/);
 });

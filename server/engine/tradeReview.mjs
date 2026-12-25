@@ -378,7 +378,7 @@ function auditDisciplineAdvice(list) {
   return clean;
 }
 
-export async function runTradeReview({ trades = ANONYMOUS_SAMPLE_TRADES, rawText = '', apiKeyOverride = '' }) {
+export async function runTradeReview({ trades = ANONYMOUS_SAMPLE_TRADES, rawText = '', apiKeyOverride = '', modelOverride = '', baseUrlOverride = '' }) {
   let cleanTrades;
   let isAnonymousSample = false;
 
@@ -483,7 +483,9 @@ export async function runTradeReview({ trades = ANONYMOUS_SAMPLE_TRADES, rawText
         messages: [{ role: 'user', content: prompt }],
         maxTokens: 1200,
         reasoningEffort: 'low',
-        apiKeyOverride
+        apiKeyOverride,
+        modelOverride,
+        baseUrlOverride
       });
       const txt = llmRes.message?.content || '';
       const s = txt.indexOf('[');

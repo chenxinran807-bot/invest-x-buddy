@@ -1,5 +1,34 @@
 const $ = id => document.getElementById(id);
 
+const MODEL_PREF_KEY = 'invest_x_buddy_model_pref_v1';
+const MODEL_PRESETS = {
+  kimi: { model: 'k3.2-flash', baseUrl: 'https://api.kimi.com/coding/v1' },
+  deepseek: { model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1' },
+  openai: { model: 'gpt-4o', baseUrl: 'https://api.openai.com/v1' },
+  openrouter: { model: 'anthropic/claude-sonnet-4.5', baseUrl: 'https://openrouter.ai/api/v1' }
+};
+
+function loadModelPref() {
+  try {
+    const raw = localStorage.getItem(MODEL_PREF_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      return {
+        mode: p.mode === 'custom' ? 'custom' : 'default',
+        model: String(p.model || '').trim(),
+        baseUrl: String(p.baseUrl || '').trim(),
+        apiKey: String(p.apiKey || '').trim()
+      };
+    }
+  } catch {}
+  return { mode: 'default', model: '', baseUrl: '', apiKey: '' };
+}
+
+function saveModelPref(pref) {
+  state.modelPref = pref;
+  try { localStorage.setItem(MODEL_PREF_KEY, JSON.stringify(pref)); } catch {}
+}
+
 let state = {
   health: null,
   threads: [],
@@ -18,6 +47,7 @@ let state = {
   sandboxOverrides: {},
   cotExpandedThreadId: null,
   cotAutoCollapsedFor: null,
+  modelPref: loadModelPref(),
   isRecording: false,
   pollTimer: null
 };
@@ -32,16 +62,25 @@ function showToast(msg, type = 'info') {
   setTimeout(() => { el.remove(); }, 2800);
 }
 
-function getByokKey() {
-  return ($('byokKeyInput')?.value || '').trim();
+function getLlmHeaders() {
+  const headers = {};
+  const pref = state.modelPref || { mode: 'default' };
+  const inspectorKey = ($('byokKeyInput')?.value || '').trim();
+  if (pref.mode === 'custom') {
+    if (pref.apiKey) headers['X-LLM-API-Key'] = pref.apiKey;
+    if (pref.model) headers['X-LLM-Model'] = pref.model;
+    if (pref.baseUrl) headers['X-LLM-Base-URL'] = pref.baseUrl;
+  } else if (inspectorKey) {
+    headers['X-LLM-API-Key'] = inspectorKey;
+  }
+  return headers;
 }
 
 async function api(url, opts = {}) {
   const { withByok = false, ...fetchOpts } = opts;
   const headers = { 'Content-Type': 'application/json', ...(fetchOpts.headers || {}) };
   if (withByok) {
-    const byok = getByokKey();
-    if (byok) headers['X-LLM-API-Key'] = byok;
+    Object.assign(headers, getLlmHeaders());
   }
   const res = await fetch(url, {
     ...fetchOpts,
@@ -268,10 +307,17 @@ function renderHeader() {
     : (state.activeThread?.title || '投资 X Buddy');
 
   const p = state.health?.providers || {};
-  const ready = p.fuyaoConfigured && p.ifindMcpConfigured && p.llmConfigured;
-  $('liveSummary').innerHTML = `<span class="live-dot ${ready ? '' : 'off'}"></span><span>${ready ? '实时数据已连接' : '部分数据源未配置'}</span>`;
+  const ready = p.fuyaoConfigured && p.ifindMcpConfigured && (p.llmConfigured || (state.modelPref?.mode === 'custom' && state.modelPref?.apiKey));
+  const activeModelName = state.modelPref?.mode === 'custom' && state.modelPref?.model
+    ? state.modelPref.model
+    : (p.llmModel || 'k3.2-flash');
+  $('liveSummary').innerHTML = `<span class="live-dot ${ready ? '' : 'off'}"></span><span>${ready ? `实时数据 · ${escapeHtml(activeModelName)}` : '部分数据源未配置'}</span>`;
+  $('openSettingsBtn')?.classList.toggle('active', state.modelPref?.mode === 'custom');
+  if ($('defaultModelName')) {
+    $('defaultModelName').textContent = `${p.llmModel || 'k3.2-flash'}（默认托管）`;
+  }
   if ($('providerStatusLine')) {
-    $('providerStatusLine').textContent = `数据源：扶摇 ${p.fuyaoConfigured ? 'LIVE' : 'OFF'} · iFinD MCP ${p.ifindMcpConfigured ? 'LIVE' : 'OFF'} · 模型 ${p.llmModel || 'OFF'}`;
+    $('providerStatusLine').textContent = `数据源：扶摇 ${p.fuyaoConfigured ? 'LIVE' : 'OFF'} · iFinD MCP ${p.ifindMcpConfigured ? 'LIVE' : 'OFF'} · 当前模型 ${activeModelName}`;
   }
 
   const speedBtn = $('speedModeBtn');
@@ -1661,6 +1707,74 @@ $('cotBlock')?.addEventListener('toggle', () => {
   if (state.activeThread?.id) {
     state.cotExpandedThreadId = state.activeThread.id;
   }
+});
+
+// Model Settings Modal Bindings
+let draftModelMode = 'default';
+function syncSettingsModalMode(mode) {
+  draftModelMode = mode === 'custom' ? 'custom' : 'default';
+  $('modelModeDefaultBtn')?.classList.toggle('active', draftModelMode === 'default');
+  $('modelModeCustomBtn')?.classList.toggle('active', draftModelMode === 'custom');
+  $('defaultModelPane')?.classList.toggle('hidden', draftModelMode !== 'default');
+  $('customModelPane')?.classList.toggle('hidden', draftModelMode !== 'custom');
+}
+
+function openSettingsModal() {
+  const pref = state.modelPref || { mode: 'default', model: '', baseUrl: '', apiKey: '' };
+  $('customModelInput').value = pref.model || '';
+  $('customBaseUrlInput').value = pref.baseUrl || '';
+  $('customApiKeyInput').value = pref.apiKey || '';
+  syncSettingsModalMode(pref.mode);
+  $('settingsModal')?.classList.remove('hidden');
+}
+
+$('openSettingsBtn')?.addEventListener('click', openSettingsModal);
+$('closeSettingsBtn')?.addEventListener('click', () => $('settingsModal')?.classList.add('hidden'));
+$('settingsModal')?.addEventListener('click', e => {
+  if (e.target === $('settingsModal')) $('settingsModal').classList.add('hidden');
+});
+$('modelModeDefaultBtn')?.addEventListener('click', () => syncSettingsModalMode('default'));
+$('modelModeCustomBtn')?.addEventListener('click', () => syncSettingsModalMode('custom'));
+
+document.querySelectorAll('[data-preset]').forEach(btn => {
+  btn.onclick = () => {
+    const preset = MODEL_PRESETS[btn.dataset.preset];
+    if (!preset) return;
+    $('customModelInput').value = preset.model;
+    $('customBaseUrlInput').value = preset.baseUrl;
+    showToast(`已填入 ${btn.textContent} 预设，请补充 API Key`);
+  };
+});
+
+$('resetSettingsBtn')?.addEventListener('click', () => {
+  saveModelPref({ mode: 'default', model: '', baseUrl: '', apiKey: '' });
+  syncSettingsModalMode('default');
+  $('customModelInput').value = '';
+  $('customBaseUrlInput').value = '';
+  $('customApiKeyInput').value = '';
+  renderHeader();
+  $('settingsModal')?.classList.add('hidden');
+  showToast('已恢复默认托管模型');
+});
+
+$('saveSettingsBtn')?.addEventListener('click', () => {
+  if (draftModelMode === 'default') {
+    saveModelPref({ mode: 'default', model: '', baseUrl: '', apiKey: '' });
+    renderHeader();
+    $('settingsModal')?.classList.add('hidden');
+    showToast('已切换为默认托管模型');
+    return;
+  }
+  const model = ($('customModelInput').value || '').trim();
+  const baseUrl = ($('customBaseUrlInput').value || '').trim();
+  const apiKey = ($('customApiKeyInput').value || '').trim();
+  if (!model) { showToast('请填写模型名称（如 deepseek-chat / gpt-4o）', 'err'); return; }
+  if (baseUrl && !baseUrl.startsWith('https://')) { showToast('自定义接口地址必须以 https:// 开头', 'err'); return; }
+  if (baseUrl && !apiKey) { showToast('使用自定义接口地址时请填写对应 API Key', 'err'); return; }
+  saveModelPref({ mode: 'custom', model, baseUrl, apiKey });
+  renderHeader();
+  $('settingsModal')?.classList.add('hidden');
+  showToast(`已切换模型：${model}`);
 });
 
 $('openHistoryBtn').onclick = () => $('historyDrawer').classList.remove('hidden');

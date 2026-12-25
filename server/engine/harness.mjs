@@ -189,7 +189,7 @@ export class ResearchHarness {
     return thread;
   }
 
-  async startResearch({ goal, mode = 'fast', stopRules = {}, faultMode = 'normal', apiKeyOverride = '', asyncRun = false }) {
+  async startResearch({ goal, mode = 'fast', stopRules = {}, faultMode = 'normal', apiKeyOverride = '', modelOverride = '', baseUrlOverride = '', asyncRun = false }) {
     const cleanGoal = String(goal || '').trim().slice(0, 1000);
     if (!cleanGoal) {
       const err = new Error('研究目标不能为空');
@@ -271,7 +271,7 @@ export class ResearchHarness {
             this._trace(thread, 'BLACKBOARD_FALLBACK', `并行黑板预加载未命中，回退自主 Agent Loop：${err.message}`);
           }
         }
-        return await this._runLoop(thread, { apiKeyOverride, runToken, signal: controller.signal });
+        return await this._runLoop(thread, { apiKeyOverride, modelOverride, baseUrlOverride, runToken, signal: controller.signal });
       } finally {
         this._endRun(thread.id, runToken);
       }
@@ -288,7 +288,7 @@ export class ResearchHarness {
     return await runPipeline();
   }
 
-  async followUp({ threadId, question, faultMode, apiKeyOverride = '', asyncRun = false }) {
+  async followUp({ threadId, question, faultMode, apiKeyOverride = '', modelOverride = '', baseUrlOverride = '', asyncRun = false }) {
     const thread = this.store.getThread(threadId);
     if (!thread) {
       const err = new Error('未找到研究线程');
@@ -346,7 +346,7 @@ export class ResearchHarness {
 
     const exec = async () => {
       try {
-        return await this._runLoop(thread, { apiKeyOverride, isFollowUp: true, followUpQuestion: cleanQ, runToken, roundStartSteps, signal: controller.signal });
+        return await this._runLoop(thread, { apiKeyOverride, modelOverride, baseUrlOverride, isFollowUp: true, followUpQuestion: cleanQ, runToken, roundStartSteps, signal: controller.signal });
       } finally {
         this._endRun(threadId, runToken);
       }
@@ -364,7 +364,7 @@ export class ResearchHarness {
     return await exec();
   }
 
-  async resolveApproval({ threadId, decision, apiKeyOverride = '', asyncRun = false }) {
+  async resolveApproval({ threadId, decision, apiKeyOverride = '', modelOverride = '', baseUrlOverride = '', asyncRun = false }) {
     const thread = this.store.getThread(threadId);
     if (!thread) {
       const err = new Error('未找到研究线程');
@@ -425,7 +425,7 @@ export class ResearchHarness {
           await this._drainRemainingToolCalls(thread, pending.remainingCalls || []);
           this.store.saveCheckpoint(thread, `审批执行完成: ${pending.toolName}`);
         }
-        return await this._runLoop(thread, { apiKeyOverride, runToken, signal: controller.signal });
+        return await this._runLoop(thread, { apiKeyOverride, modelOverride, baseUrlOverride, runToken, signal: controller.signal });
       } finally {
         this._endRun(threadId, runToken);
       }
@@ -444,7 +444,7 @@ export class ResearchHarness {
     return await continueWork();
   }
 
-  async restoreCheckpoint({ threadId, ckptId, resume = false, faultMode = null, apiKeyOverride = '', asyncRun = false }) {
+  async restoreCheckpoint({ threadId, ckptId, resume = false, faultMode = null, apiKeyOverride = '', modelOverride = '', baseUrlOverride = '', asyncRun = false }) {
     const thread = this.store.getThread(threadId);
     if (!thread) {
       const err = new Error('未找到研究线程');
@@ -475,7 +475,7 @@ export class ResearchHarness {
       const exec = async () => {
         const { token: runToken, controller } = this._beginRun(threadId);
         try {
-          return await this._runLoop(thread, { apiKeyOverride, runToken, signal: controller.signal });
+          return await this._runLoop(thread, { apiKeyOverride, modelOverride, baseUrlOverride, runToken, signal: controller.signal });
         } finally {
           this._endRun(threadId, runToken);
         }
@@ -517,7 +517,7 @@ export class ResearchHarness {
     return { thread, compaction: res };
   }
 
-  async _runLoop(thread, { apiKeyOverride = '', isFollowUp = false, followUpQuestion = '', runToken = null, roundStartSteps = 0, signal = null } = {}) {
+  async _runLoop(thread, { apiKeyOverride = '', modelOverride = '', baseUrlOverride = '', isFollowUp = false, followUpQuestion = '', runToken = null, roundStartSteps = 0, signal = null } = {}) {
     const rules = thread.stopRules || DEFAULT_STOP_RULES;
     const openAITools = this.tools.toOpenAITools();
     let loopToolRounds = 0;
@@ -547,7 +547,9 @@ export class ResearchHarness {
               toolChoice: 'none',
               reasoningEffort: 'low',
               jsonMode: true,
-              apiKeyOverride
+              apiKeyOverride,
+              modelOverride,
+              baseUrlOverride
             });
             thread.telemetry.llmCalls += 1;
             thread.telemetry.totalTokens += finalSynth.usage?.total_tokens || 0;
@@ -605,6 +607,8 @@ export class ResearchHarness {
           reasoningEffort,
           jsonMode: !allowTools,
           apiKeyOverride,
+          modelOverride,
+          baseUrlOverride,
           signal
         });
       } catch (err) {
