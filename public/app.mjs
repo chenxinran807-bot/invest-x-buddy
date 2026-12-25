@@ -717,20 +717,20 @@ function renderKlineChart(chart) {
   const ticks = [0, 0.5, 1].map(t => {
     const val = minV + span * (1 - t);
     const y = priceTop + t * (priceBot - priceTop);
-    return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#ECEAE6"/>
-            <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="${axisFont}" fill="#73716B">${val.toFixed(1)}</text>`;
+    return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#E2E8F0"/>
+            <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="${axisFont}" fill="#64748B">${val.toFixed(1)}</text>`;
   }).join('');
 
   const barW = Math.max(2, Math.min(10, ((w - padL - padR) / Math.max(bars.length, 1)) * 0.56));
   const volBars = bars.map((b, i) => {
     const vh = (Number(b.volume || 0) / maxVol) * (volBot - volTop);
     const isUp = Number(b.close) >= Number(b.open ?? b.close);
-    return `<rect x="${(xAt(i) - barW / 2).toFixed(1)}" y="${(volBot - vh).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1.5, vh).toFixed(1)}" fill="${isUp ? '#C0605A' : '#5A9470'}" opacity="0.6"/>`;
+    return `<rect x="${(xAt(i) - barW / 2).toFixed(1)}" y="${(volBot - vh).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1.5, vh).toFixed(1)}" fill="${isUp ? '#E04F4F' : '#10B981'}" opacity="0.62"/>`;
   }).join('');
 
   const step = Math.max(1, Math.floor(bars.length / (isMobile ? 3 : 4)));
   const xLabels = bars.map((b, i) => (i % step === 0 || i === bars.length - 1)
-    ? `<text x="${xAt(i).toFixed(1)}" y="222" text-anchor="middle" font-size="${axisFont}" fill="#73716B">${escapeHtml(state.chartRange === '1y' ? (b.fullDate || b.date).slice(2) : b.date)}</text>` : ''
+    ? `<text x="${xAt(i).toFixed(1)}" y="222" text-anchor="middle" font-size="${axisFont}" fill="#64748B">${escapeHtml(state.chartRange === '1y' ? (b.fullDate || b.date).slice(2) : b.date)}</text>` : ''
   ).join('');
 
   const last = bars[bars.length - 1];
@@ -749,22 +749,22 @@ function renderKlineChart(chart) {
         </div>
       </div>
       <div class="chart-legend">
-        <span class="legend-item"><i class="legend-line" style="background:#1A1A19;"></i>前复权收盘</span>
-        <span class="legend-item"><i class="legend-line" style="border-top:1.5px dashed #8A5A12;height:0;"></i>MA5</span>
-        <span class="legend-item"><i class="legend-line" style="background:#0A7AFF;"></i>MA20</span>
-        <span class="legend-item"><i class="legend-line" style="background:#C0605A;height:6px;width:5px;"></i><i class="legend-line" style="background:#5A9470;height:6px;width:5px;"></i>红涨绿跌量能</span>
+        <span class="legend-item"><i class="legend-line" style="background:#0066FF;"></i>前复权收盘</span>
+        <span class="legend-item"><i class="legend-line" style="border-top:1.5px dashed #F59E0B;height:0;"></i>MA5</span>
+        <span class="legend-item"><i class="legend-line" style="background:#0891B2;"></i>MA20</span>
+        <span class="legend-item"><i class="legend-line" style="background:#E04F4F;height:6px;width:5px;"></i><i class="legend-line" style="background:#10B981;height:6px;width:5px;"></i>红涨绿跌量能</span>
       </div>
       <svg viewBox="0 0 ${w} 230" class="chart-svg">
-        <defs><linearGradient id="quietArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#1A1A19" stop-opacity="0.08"/><stop offset="100%" stop-color="#1A1A19" stop-opacity="0"/></linearGradient></defs>
+        <defs><linearGradient id="quietArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0066FF" stop-opacity="0.12"/><stop offset="100%" stop-color="#0066FF" stop-opacity="0"/></linearGradient></defs>
         ${ticks}
         <polygon points="${areaPts}" fill="url(#quietArea)"/>
-        ${ma20Pts ? `<polyline points="${ma20Pts}" fill="none" stroke="#0A7AFF" stroke-width="1.35" opacity="0.82"/>` : ''}
-        <polyline points="${ma5Pts}" fill="none" stroke="#8A5A12" stroke-width="1.2" stroke-dasharray="4,3"/>
-        <polyline points="${pts}" fill="none" stroke="#1A1A19" stroke-width="1.9"/>
-        <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="3.2" fill="#0A7AFF"/>
-        <rect x="${(lx + 4).toFixed(1)}" y="${(ly - 10).toFixed(1)}" width="48" height="20" rx="4" fill="#0A7AFF"/>
+        ${ma20Pts ? `<polyline points="${ma20Pts}" fill="none" stroke="#0891B2" stroke-width="1.35" opacity="0.85"/>` : ''}
+        <polyline points="${ma5Pts}" fill="none" stroke="#F59E0B" stroke-width="1.2" stroke-dasharray="4,3"/>
+        <polyline points="${pts}" fill="none" stroke="#0066FF" stroke-width="2"/>
+        <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="3.4" fill="#0066FF"/>
+        <rect x="${(lx + 4).toFixed(1)}" y="${(ly - 10).toFixed(1)}" width="48" height="20" rx="4" fill="#0066FF"/>
         <text x="${(lx + 28).toFixed(1)}" y="${(ly + 3.5).toFixed(1)}" text-anchor="middle" font-size="${axisFont}" font-weight="600" fill="#FFFFFF">${last.close.toFixed(1)}</text>
-        <line x1="${padL}" y1="${volBot}" x2="${w - padR}" y2="${volBot}" stroke="#ECEAE6"/>
+        <line x1="${padL}" y1="${volBot}" x2="${w - padR}" y2="${volBot}" stroke="#E2E8F0"/>
         ${volBars}
         ${xLabels}
       </svg>

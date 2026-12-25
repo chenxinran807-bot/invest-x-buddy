@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>投资 X Buddy — 个人买方投研助手</title>
+  <meta name="theme-color" content="#f4f7fb" />
+  <title>iFinD · 投资 X Buddy — 个人买方投研助手</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -11,7 +12,7 @@
   <header class="app-header">
     <div class="header-left">
       <button id="openHistoryBtn" class="icon-btn mobile-only" aria-label="历史会话">☰ 历史</button>
-      <span class="desktop-only" style="font-weight:700;font-size:14px;letter-spacing:-0.01em;">X Buddy</span>
+      <span class="desktop-only brand-mark"><i class="brand-dot"></i>iFinD · X Buddy</span>
     </div>
     <div class="header-center">
       <div id="headerTarget" class="header-title">投资 X Buddy</div>
@@ -62,8 +63,8 @@
           </div>
           <div id="memorySummaryLine" class="micro" style="margin-bottom:8px;"></div>
           <div id="memoryEditor" class="hidden" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;padding:10px;background:var(--canvas);border:1px solid var(--line);border-radius:10px;">
-            <input id="memWatchlistInput" type="text" placeholder="关注代码，逗号分隔（如 603127.SH, 688256.SH）" style="padding:7px 9px;border:1px solid #DCD8D0;border-radius:8px;" />
-            <input id="memCaliberInput" type="text" placeholder="你最看重的分析指标" style="padding:7px 9px;border:1px solid #DCD8D0;border-radius:8px;" />
+            <input id="memWatchlistInput" type="text" placeholder="关注代码，逗号分隔（如 603127.SH, 688256.SH）" style="padding:7px 9px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);" />
+            <input id="memCaliberInput" type="text" placeholder="你最看重的分析指标" style="padding:7px 9px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);" />
             <div class="btn-row">
               <button id="saveMemoryBtn" class="btn btn-xs btn-primary">保存</button>
               <button id="cancelMemoryBtn" class="btn btn-xs">取消</button>
@@ -85,7 +86,7 @@
             <button id="fillSampleTradesBtn" class="btn btn-xs">填入示例</button>
           </div>
           <p class="micro" style="margin:0 0 8px;">直接粘贴成交明细（每行一笔，如「12-02 寒武纪 买 1095 100股」），对照真实历史行情核算是否追涨杀跌、正/反 T 净盈亏与纪律建议（私人记录仅本次分析，不公开共享）。</p>
-          <textarea id="tradeTextInput" rows="4" placeholder="每行一笔，例如：&#10;12-02 寒武纪 买 1095 100股&#10;12-08 寒武纪 卖 965 100股&#10;12-11 寒武纪 买 1012 100股" style="width:100%;padding:8px;border:1px solid #DCD8D0;border-radius:8px;font-family:var(--sans);font-size:13px;margin-bottom:8px;"></textarea>
+          <textarea id="tradeTextInput" rows="4" placeholder="每行一笔，例如：&#10;12-02 寒武纪 买 1095 100股&#10;12-08 寒武纪 卖 965 100股&#10;12-11 寒武纪 买 1012 100股" style="width:100%;padding:8px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);font-family:var(--sans);font-size:13px;margin-bottom:8px;"></textarea>
           <button id="runTradeReviewBtn" class="btn btn-xs btn-primary" style="width:100%;margin-bottom:10px;">对照历史行情开始复盘</button>
           <div id="tradeReviewBody"></div>
         </section>
