@@ -418,10 +418,12 @@ function renderHeader() {
     speedBtn.classList.toggle('deep', isDeep);
   }
 
-  // ChatGPT-style inline ghost next-prompt inside the textarea once a report exists!
+  // ChatGPT-style inline ghost next-prompt inside the 2-row composer card!
   const ghost = getGhostPrompt();
   const inputEl = $('goalInput');
-  const barEl = inputEl?.closest('.composer-bar');
+  const boxEl = inputEl?.closest('.composer-box');
+  const hasDraft = Boolean((inputEl?.value || '').trim());
+  const showingGhost = Boolean(ghost && !hasDraft);
   if (inputEl) {
     inputEl.placeholder = state.quotedText
       ? '针对已引用内容追问...'
@@ -430,7 +432,12 @@ function renderHeader() {
         : state.researchMode === 'deep'
           ? '深度研报：输入任意 A 股或两只对比...'
           : '输入任意 A 股、两只对比或自然语言选股...';
-    barEl?.classList.toggle('has-ghost', Boolean(ghost && !inputEl.value.trim()));
+    boxEl?.classList.toggle('has-ghost', showingGhost);
+  }
+  const adoptBtn = $('adoptGhostBtn');
+  if (adoptBtn) {
+    adoptBtn.classList.toggle('hidden', !showingGhost);
+    adoptBtn.textContent = window.innerWidth >= 1024 ? '采纳预测 · Tab' : '采纳预测';
   }
 
   renderComposerAssist();
@@ -455,25 +462,13 @@ function renderComposerAssist() {
     return;
   }
 
-  const ghost = getGhostPrompt();
   let predictions = [];
-  if (rep) {
-    if (ghost) {
-      predictions.push({
-        label: window.innerWidth >= 1024 ? 'Tab 填入上方预测追问' : '填入预测追问',
-        prompt: ghost,
-        adoptOnly: true
-      });
-    }
-    if (rep.alphaVerifications?.length) {
-      for (const a of rep.alphaVerifications.slice(0, 2)) {
-        predictions.push({
-          label: a.actionLabel || a.title,
-          prompt: a.actionPrompt || `请进一步核验：${a.title}`,
-          isFollowup: true
-        });
-      }
-    }
+  if (rep?.alphaVerifications?.length) {
+    predictions = rep.alphaVerifications.slice(0, 2).map(a => ({
+      label: a.actionLabel || a.title,
+      prompt: a.actionPrompt || `请进一步核验：${a.title}`,
+      isFollowup: true
+    }));
   } else if (!state.activeThread) {
     predictions = [
       { label: '昭衍新药 · 扣非与猴价重估', prompt: '分析昭衍新药(603127.SH)扣非主业与生物资产剪刀差、当前市值已计价预期与资金走势', isFollowup: false },
@@ -490,20 +485,12 @@ function renderComposerAssist() {
 
   strip.classList.remove('hidden');
   strip.innerHTML = predictions.map((p, i) => `
-    <button class="predict-pill ${p.adoptOnly ? 'is-ghost-adopt' : ''}" data-pred-idx="${i}">${p.adoptOnly ? '↵ ' : '↳ '}${escapeHtml(p.label)}</button>
+    <button class="predict-pill" data-pred-idx="${i}">↳ ${escapeHtml(p.label)}</button>
   `).join('');
   strip.querySelectorAll('[data-pred-idx]').forEach(btn => {
     btn.onclick = () => {
       const item = predictions[Number(btn.dataset.predIdx)];
       if (!item) return;
-      if (item.adoptOnly) {
-        $('goalInput').value = item.prompt;
-        autoResizeComposer();
-        renderHeader();
-        renderRunState();
-        $('goalInput').focus();
-        return;
-      }
       if (item.isFollowup && state.activeThread?.report) sendFollowUp(item.prompt);
       else startResearch(item.prompt);
     };
@@ -2009,8 +1996,13 @@ $('newThreadTopBtn').onclick = () => {
 
 $('runBtn').onclick = () => {
   stopVoiceInput();
-  const txt = $('goalInput').value.trim();
-  if (!txt) return;
+  let txt = $('goalInput').value.trim();
+  // Zero-friction Ghost Send: clicking ↑ while showing inline ghost prompt sends that predicted follow-up directly!
+  if (!txt) {
+    const ghost = getGhostPrompt();
+    if (!ghost) return;
+    txt = ghost;
+  }
   const fullPrompt = state.quotedText
     ? `关于引用片段「${state.quotedText}」，请进一步分析：${txt}`
     : txt;
@@ -2026,34 +2018,51 @@ $('runBtn').onclick = () => {
     startResearch(fullPrompt);
   }
 };
+
 function autoResizeComposer() {
   const el = $('goalInput');
   if (!el) return;
   el.style.height = 'auto';
-  el.style.height = `${Math.min(96, Math.max(34, el.scrollHeight))}px`;
+  el.style.height = `${Math.min(108, Math.max(24, el.scrollHeight))}px`;
 }
+
+function adoptGhostPrompt() {
+  const ghost = getGhostPrompt();
+  if (!ghost) return false;
+  $('goalInput').value = ghost;
+  autoResizeComposer();
+  renderHeader();
+  renderRunState();
+  $('goalInput').focus();
+  return true;
+}
+
+$('adoptGhostBtn')?.addEventListener('click', () => adoptGhostPrompt());
+
+// IME-safe Enter to Send (Shift+Enter for newline; Tab adopts inline ghost prompt!)
+let imeComposing = false;
+let imeEndedAt = 0;
+$('goalInput').addEventListener('compositionstart', () => { imeComposing = true; });
+$('goalInput').addEventListener('compositionend', () => {
+  imeComposing = false;
+  imeEndedAt = Date.now();
+});
 
 $('goalInput').oninput = () => {
   autoResizeComposer();
-  $('goalInput').closest('.composer-bar')?.classList.toggle('has-ghost', Boolean(getGhostPrompt() && !$('goalInput').value.trim()));
+  renderHeader();
   renderRunState();
 };
-// Never misfire on Chinese IME composition or accidental Enter!
-// Tab accepts inline ghost next-prompt suggestion (ChatGPT style); Cmd/Ctrl+Enter sends.
 $('goalInput').onkeydown = e => {
-  if (e.isComposing || e.keyCode === 229) return;
+  // Strictly guard Chinese/Japanese/Korean IME confirmation Enter (including macOS Safari post-composition keydown)
+  if (imeComposing || e.isComposing || e.keyCode === 229 || (Date.now() - imeEndedAt < 80)) return;
   if (e.key === 'Tab' && !$('goalInput').value.trim()) {
-    const ghost = getGhostPrompt();
-    if (ghost) {
+    if (adoptGhostPrompt()) {
       e.preventDefault();
-      $('goalInput').value = ghost;
-      autoResizeComposer();
-      $('goalInput').closest('.composer-bar')?.classList.remove('has-ghost');
-      renderRunState();
       return;
     }
   }
-  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+  if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
     $('runBtn').click();
   }

@@ -307,16 +307,23 @@
         <button id="stopVoiceBtn" class="btn btn-xs">说完了</button>
       </div>
       <div id="predictStrip" class="predict-strip hidden"></div>
-      <div class="composer-bar">
-        <button id="speedModeBtn" class="speed-toggle" type="button" title="切换快速研判 / 深度研报">快研</button>
-        <textarea id="goalInput" rows="1" placeholder="输入任意 A 股、两只对比或投资问题..."></textarea>
-        <button id="voiceBtn" class="mic-btn" type="button" aria-label="语音输入" title="点击语音输入">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
-        </button>
-        <button id="stopBtn" class="btn btn-danger btn-xs hidden">停止</button>
-        <button id="runBtn" class="send-circle-btn" type="button" aria-label="发送">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="6 11 12 5 18 11"/></svg>
-        </button>
+      <div class="composer-box">
+        <textarea id="goalInput" rows="1" placeholder="输入任意 A 股、两只对比或自然语言选股..."></textarea>
+        <div class="composer-toolbar">
+          <div class="composer-tools-left">
+            <button id="speedModeBtn" class="speed-toggle" type="button" title="切换快速研判 / 深度研报">快研</button>
+            <button id="adoptGhostBtn" class="ghost-hint-btn hidden" type="button">采纳预测 · Tab</button>
+          </div>
+          <div class="composer-tools-right">
+            <button id="voiceBtn" class="mic-btn" type="button" aria-label="语音输入" title="点击语音输入">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+            </button>
+            <button id="stopBtn" class="btn btn-danger btn-xs hidden">停止</button>
+            <button id="runBtn" class="send-circle-btn" type="button" aria-label="发送">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="6 11 12 5 18 11"/></svg>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
