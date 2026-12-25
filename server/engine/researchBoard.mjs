@@ -13,14 +13,15 @@ import {
   extractIfindCapitalFlow,
   buildFinancialTrend,
   computeValuationModel,
-  scanAnomalies
+  scanAnomalies,
+  filterFreshNews
 } from './quantEngine.mjs';
 import { runPeerAndIndustrySubagent } from './subagent.mjs';
 
 // Carefully curated stop-words that do NOT destroy real stock names like 新华制药/龙头股份
 const SAFE_STOP_WORDS = /(深度研究|全面分析|详细分析|帮我看看|帮我分析|请分析|分析一下|研究一下|了解一下|怎么看|怎么样|值不值得|能不能|好不好|拆解|复查|最新|最近|目前|现在|当前|未来|行情|估值|财报|基本面|技术面|资金|走势|主力|同业|可比|横向|对比|比较|比较一下|预期差|催化|逻辑|影响|情况|机会|板块|行业|赛道|概念|股票|个股|公司|A股|深研|快研|一下|请问|什么|哪些|如何|为什么|以及|还有|是否|关于|针对|扣非|主业|生物资产|剪刀差|市值|透支|情景|湿实验|订单|大单|盈利|质量|兑现|复盘|跟踪|现金流|毛利率|净利率|市盈率|市净率|市销率|增长|空间|结构|表现|前景|风险|分歧点|的|了|吗|呢|吧|啊)/g;
 
-const PURE_SECTOR_RE = /(板块|行业|赛道|概念|全市场|大盘).*(机会|有哪些|怎么看|景气|推荐|前景|逻辑)|^(?:哪些|什么).*(股票|公司|标的)/i;
+const PURE_SECTOR_RE = /(板块|行业|赛道|概念|全市场|大盘).*(机会|有哪些|怎么看|景气|推荐|前景|逻辑)|^(?:哪些|什么|找出|选出|筛选|帮我找|帮我选|帮我筛).*(股票|公司|标的|股)|(?:ROE|PE|PB|市值|净利|资金|股息).*(?:大于|小于|高于|低于|>|<|排名前|筛选|选股)/i;
 
 /**
  * Extract up to 3 candidate tickers/names from natural language input.
@@ -367,7 +368,7 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
   if (plan.tracks.has('ifindFund')) {
     trackPromises.ifindFund = wrapTimed(() => ifind.callIfindTool('get_security_indicators', {
       market: 'A股',
-      query: `${targetName || targetThscode} 总市值 营业收入 归母净利润 扣非净利润`
+      query: `${targetName || targetThscode} 总市值 营业收入 归母净利润 扣非净利润 一致预期净利润`
     }));
     trackMeta.ifindFund = ['ifind_core_financials', { target: targetName || targetThscode }];
   }
@@ -556,8 +557,19 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
   thread.telemetry.steps += Object.keys(evMap).length + (peerEvidence ? 1 : 0) + (drillEvidence ? 1 : 0);
   thread.telemetry.latencyMs += Date.now() - t0;
 
+  const freshNews = evMap.recentNews?.quality === 'OK'
+    ? filterFreshNews(evMap.recentNews.raw?.payload, 90, today)
+    : { freshItems: [], filteredStaleCount: 0, fallbackSnippet: null };
+
+  const recentNotices = (evMap.notices?.raw?.items || []).slice(0, 6).map(n => {
+    const ts = n.date ? Date.parse(n.date) : NaN;
+    const ageDays = Number.isFinite(ts) ? Math.max(0, Math.round((today.getTime() - ts) / (24 * 3600 * 1000))) : null;
+    return { date: n.date, ageDays, title: n.title };
+  });
+
   const blackboard = {
     mode,
+    asOfDate: endDateStr,
     planIntent: plan.intentLabel,
     plannedTracks: Array.from(plan.tracks),
     isHeadToHeadCompare: explicitPeers.length > 0,
@@ -599,10 +611,10 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
     capitalFlow,
     valuationModel,
     anomalies,
-    recentNotices: (evMap.notices?.raw?.items || []).slice(0, 6).map(n => ({ date: n.date, title: n.title })),
-    newsSnippet: evMap.recentNews?.quality === 'OK'
-      ? JSON.stringify(evMap.recentNews.raw?.payload || {}).slice(0, 1400)
-      : null,
+    recentNotices,
+    freshNews: freshNews.freshItems,
+    staleNewsFilteredCount: freshNews.filteredStaleCount,
+    newsSnippet: freshNews.freshItems.length ? null : freshNews.fallbackSnippet,
     peerComparison: peerEvidence?.raw?.peer_comparison || null,
     peerFinancials: thread._peerFinancials || null,
     institutionalResearchSnippet: drillEvidence?.quality === 'OK'

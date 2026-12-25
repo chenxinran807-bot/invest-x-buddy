@@ -224,6 +224,21 @@ export class LiveToolRegistry {
           ifind.callIfindTool('search_special_text', { source, security, query, size: 4 })
       },
       {
+        name: 'ifind_screen_securities',
+        provider: 'iFinD MCP',
+        permission: 'READ_STANDARD',
+        estCostCny: 0.006,
+        description: '通过同花顺 iFinD MCP 按自然语言财务/估值/行业/资金条件智能筛选 A 股候选标的（如“ROE大于15% 医药生物 主力资金净流入”），返回客观候选清单与依据指标。',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: '简洁清晰的条件筛选问句，例如 ROE大于15% 医药生物 主力资金净流入' }
+          },
+          required: ['query']
+        },
+        handler: async ({ query }) => ifind.callIfindTool('search_securities', { market: '股票', query })
+      },
+      {
         name: 'ifind_search_trending_news',
         provider: 'iFinD MCP',
         permission: 'READ_STANDARD',

@@ -10,7 +10,7 @@ import { evaluateGoalCompliance, auditReportCompliance } from '../server/engine/
 import { LiveToolRegistry } from '../server/engine/toolRegistry.mjs';
 import { analyzeTradesAgainstBars } from '../server/engine/tradeReview.mjs';
 import { routeArchetype } from '../server/engine/archetypeRouter.mjs';
-import { computeValuationModel, scanAnomalies, toNumInYi, extractIfindCapitalFlow } from '../server/engine/quantEngine.mjs';
+import { computeValuationModel, scanAnomalies, toNumInYi, extractIfindCapitalFlow, filterFreshNews } from '../server/engine/quantEngine.mjs';
 import { extractTargetCandidates, planResearchTracks } from '../server/engine/researchBoard.mjs';
 import { runCriticVerification } from '../server/engine/critic.mjs';
 import { compactMessages } from '../server/engine/context.mjs';
@@ -454,4 +454,21 @@ test('12. 方案 A 动态规划：不同问题意图动态决定不同数据源�
   assert.ok(pVal.tracks.has('multiFin') && pVal.tracks.has('valuation') && !pVal.tracks.has('capitalFlow'));
 
   assert.ok(pDeep.plannedCount > pFlow.plannedCount, '深研规划项数应多于聚焦快研');
+});
+
+test('13. 90天新闻时效硬校验与自然语言条件选股意图分流', () => {
+  const payload = {
+    data: JSON.stringify([
+      { 日期: '2026-12-20', 新闻来源: '财联社', 资讯标题: '2026年最新催化新闻', 资讯内容: '最新进展' },
+      { 日期: '2024-05-10', 新闻来源: '旧媒体', 资讯标题: '2024年陈旧会议纪要', 资讯内容: '陈旧内容' }
+    ])
+  };
+  const filtered = filterFreshNews(payload, 90, new Date('2026-12-25'));
+  assert.equal(filtered.freshItems.length, 1);
+  assert.equal(filtered.filteredStaleCount, 1);
+  assert.equal(filtered.freshItems[0].date, '2026-12-20');
+  assert.equal(filtered.freshItems[0].ageDays, 5);
+
+  const screenIntent = extractTargetCandidates('帮我找出ROE大于15%且主力资金净流入的医药股');
+  assert.equal(screenIntent.isSectorOnly, true, '自然语言条件选股应分流至自主选股工具，不误锁单只股票');
 });

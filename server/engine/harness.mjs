@@ -4,6 +4,7 @@ import { callLLM } from './llm.mjs';
 import { PERMISSION_TIERS } from './toolRegistry.mjs';
 import { runParallelBlackboard } from './researchBoard.mjs';
 import { runCriticVerification } from './critic.mjs';
+import { parseMarkdownTables } from './quantEngine.mjs';
 
 export const DEFAULT_STOP_RULES = {
   maxSteps: 14,
@@ -31,8 +32,9 @@ const SYSTEM_PROMPT = `你是「同花顺 iFinD · 投资 X Buddy」个人买方
 写作与研究纪律：
 1. 若上下文已提供【结构化研究黑板（Blackboard）】，其中的最新行情、近20日/1年涨幅、多期财报（已标注中文报告期如 2026三季报）、资金流向、近期权威新闻催化、确定性三档估值与反向 Price-in 测算、异常信号清单与同业/机构调研均已完成真实核验与精确计算：
    - 严禁自行重新心算篡改黑板中的数字，严禁错读报告期，必须直接引用黑板对应的证据编号（如 E1、E2）。
-   - **故事感与行情感优先**：结合黑板里的 recentNews（近期新闻）、recentNotices、institutionalResearchSnippet 与商业模式，讲出有血有肉的产业主线与市场博弈故事（例如白酒的动销批价与红利防御故事、AI 制药湿实验大单重塑周期的故事、国产算力替代与大厂 Capex 放量的故事），而不是只背“PE 23倍、ROE 10%”。
-   - 若为多标的对比（isHeadToHeadCompare=true），请先讲清两家公司各自在市场里代表什么不同的投资故事与行情定位，再对比核心差异。
+   - **故事感、时效纪律与共识对比**：结合黑板里的 freshNews（已过滤超 90 天旧闻，每条附精确日期）、recentNotices、institutionalResearchSnippet 与 ifindFundamentals.consensusProfitYi（机构一致预期），讲出有血有肉的产业主线与「机构一致预期 vs 当前股价 Price-in」分歧。严禁把超过 90 天的旧闻包装成“最新进展”！
+   - 若为多标的对比（isHeadToHeadCompare=true），先讲清各自在市场里代表的投资故事与定位，再对比核心差异。
+   - 若用户提出条件选股诉求（如「找出 ROE>15% 且主力净流入的医药股」），请调用 ifind_screen_securities 获取客观候选清单，将前 8 只核心候选填入 peerTable（第一列写「简称 (代码)」方便用户直接点击深挖），严禁直接荐股或替用户挑唯一买点。
    - 除非用户追问某个黑板尚未覆盖的专项公告原文细节（例如需调用 ifind_search_notice），否则不要重复调用已有工具，直接输出高质量买方研究结论！
 2. 若尚未预加载黑板（如纯行业问题或追问），请控制在 1–2 轮内高效调取必要工具。每轮思考只用投资者听得懂的自然中文，严禁出现任何英文工具名、接口名或代码字段名。
 3. 严守合规红线：严禁输出确定性涨跌预测、收益承诺或直接买卖/点位/仓位/评级指令（不得出现“建议买入/卖出/建仓/止损位设在/目标价为/推荐买入/稳赚/明天必涨”等表述）。
@@ -663,6 +665,7 @@ export class ResearchHarness {
         subagent_peer_and_industry: '横向对比同业估值并检索行业景气度',
         ifind_capital_flow: '核查近期主力资金流向与融资变化',
         ifind_institutional_research: '查阅上市公司机构调研与互动问答',
+        ifind_screen_securities: '按条件筛选全市场 A 股候选标的',
         ifind_search_trending_news: '检索近期行业热点资讯',
         ifind_search_edb: '查阅宏观与行业景气指标',
         ifind_search_notice: '深度检索公告原文细节'
@@ -872,6 +875,23 @@ export class ResearchHarness {
     let peerTable = parsed.peerTable && Array.isArray(parsed.peerTable.rows) && parsed.peerTable.rows.length > 0
       ? parsed.peerTable
       : null;
+    if (!peerTable) {
+      const screenEv = [...thread.evidence].reverse().find(e => e.tool === 'ifind_screen_securities' && e.quality === 'OK');
+      if (screenEv) {
+        const md = screenEv.raw?.payload?.data?.answer || '';
+        const tbl = parseMarkdownTables(md)[0];
+        if (tbl && tbl.rows.length > 0) {
+          const cols = tbl.headers.slice(0, 5);
+          peerTable = {
+            title: '条件筛选候选标的（点击任意标的即可深度研究）',
+            caliber: '同花顺 iFinD 条件选股实时结果（仅客观条件匹配，不构成荐股建议）',
+            columns: cols,
+            rows: tbl.rows.slice(0, 10).map(r => cols.map(c => r[c] ?? '—')),
+            evidenceIds: [screenEv.id]
+          };
+        }
+      }
+    }
     if (!peerTable) {
       const subEv = [...thread.evidence].reverse().find(e => e.tool === 'subagent_peer_and_industry' && e.raw?.peer_comparison?.length > 1);
       if (subEv) {

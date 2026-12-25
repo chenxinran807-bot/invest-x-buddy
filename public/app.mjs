@@ -358,6 +358,7 @@ const HUMAN_TOOL_LABELS = {
   ifind_core_financials: '核对总市值与最新营收/归母/扣非净利润',
   ifind_capital_flow: '核查近 5 日主力资金净流入与融资变化',
   ifind_institutional_research: '查阅上市公司最新机构调研纪要',
+  ifind_screen_securities: '按条件筛选全市场 A 股候选标的',
   ifind_search_news: '检索近 30 天公司与行业权威新闻',
   ifind_search_trending_news: '检索近期行业热点与市场催化',
   ifind_search_edb: '查阅宏观与行业景气指标',
@@ -1150,7 +1151,16 @@ function renderArtifact() {
         <div class="table-scroll">
           <table class="fin-table">
             <thead><tr>${(rep.peerTable.columns || []).map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>
-            <tbody>${rep.peerTable.rows.map(row => `<tr>${row.map((cell, ci) => `<td class="${ci === 2 ? dirClass(cell) : ''}">${escapeHtml(fmtNumText(cell))}</td>`).join('')}</tr>`).join('')}</tbody>
+            <tbody>${rep.peerTable.rows.map(row => {
+              const rowCode = (row.join(' ').match(/\b(\d{6}\.(?:SH|SZ|BJ))\b/i) || [])[1] || '';
+              return `<tr>${row.map((cell, ci) => {
+                const txt = escapeHtml(fmtNumText(cell));
+                if (ci === 0 && rowCode && rowCode.toUpperCase() !== (rep.targetThscode || '').toUpperCase()) {
+                  return `<td><button class="text-link-btn" style="padding:0;font-weight:600;color:var(--accent);text-align:left;" data-jump-stock="${escapeHtml(rowCode)}">${txt}</button></td>`;
+                }
+                return `<td class="${ci === 2 ? dirClass(cell) : ''}">${txt}</td>`;
+              }).join('')}</tr>`;
+            }).join('')}</tbody>
           </table>
         </div>
         <div class="table-foot">统计口径：${escapeHtml(rep.peerTable.caliber || '同口径实时快照')}</div>
@@ -1161,7 +1171,7 @@ function renderArtifact() {
   if (rep.financialTrend?.rows?.length) finPreviewParts.push(`${rep.financialTrend.rows.length}期财报`);
   if (rep.peerTable?.rows?.length) finPreviewParts.push(`${rep.peerTable.rows.length}家同业对比`);
   const l2FinPeerDrawer = (finTrendHtml || peerHtml)
-    ? `<details class="l2-drawer" ${rep.peerTable?.rows?.length && /对比|vs|PK/i.test(t.goal || '') ? 'open' : ''}>
+    ? `<details class="l2-drawer" ${rep.peerTable?.rows?.length && /对比|vs|PK|筛选|找出|选出|帮我找|ROE|大于|小于/i.test(t.goal || '') ? 'open' : ''}>
         <summary>
           <span>多期财报体检与同业对比</span>
           <span class="l2-summary-right"><span class="l2-preview">${escapeHtml(finPreviewParts.join(' · '))}</span></span>
@@ -1312,6 +1322,14 @@ function renderArtifact() {
   `;
 
   box.querySelectorAll('[data-cite]').forEach(n => { n.onclick = () => focusEvidence(n.dataset.cite); });
+  box.querySelectorAll('[data-jump-stock]').forEach(btn => {
+    btn.onclick = () => {
+      const code = btn.dataset.jumpStock;
+      const label = btn.textContent?.trim() || code;
+      showToast(`开始研究 ${label}`);
+      startResearch(`全面分析 ${label}(${code}) 的市场故事、当前估值预期、财报质量与主力资金走势`);
+    };
+  });
   box.querySelectorAll('[data-tf]').forEach(btn => {
     btn.onclick = () => {
       state.chartRange = btn.dataset.tf;

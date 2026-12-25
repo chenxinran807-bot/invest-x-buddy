@@ -73,6 +73,7 @@ export function extractIfindFundamentals(payload) {
     revenueYi: null,
     netProfitYi: null,
     deductProfitYi: null,
+    consensusProfitYi: null,
     singleQRevenueYi: null,
     singleQProfitYi: null,
     revenueYoyPct: null,
@@ -94,6 +95,7 @@ export function extractIfindFundamentals(payload) {
       const yi = toNumInYi(val, col);
       if (yi == null) continue;
       if (col.includes('总市值')) out.marketCapYi = round(yi, 2);
+      else if (col.includes('一致预期') || col.includes('预测净利润')) out.consensusProfitYi = round(yi, 2);
       else if (col.includes('单季度') && col.includes('营业收入')) out.singleQRevenueYi = round(yi, 2);
       else if (col.includes('单季度') && col.includes('归属于母公司')) out.singleQProfitYi = round(yi, 2);
       else if (col.includes('扣除非经常性损益')) out.deductProfitYi = round(yi, 2);
@@ -102,6 +104,72 @@ export function extractIfindFundamentals(payload) {
     }
   }
   return out;
+}
+
+/**
+ * Hard 90-day freshness guard for iFinD news payloads:
+ * Parses explicit publish dates, drops stale articles (> maxAgeDays), and attaches exact ageDays
+ * so the model NEVER mistakes an old 2024/2025 article for a fresh catalyst.
+ */
+export function filterFreshNews(payload, maxAgeDays = 90, now = new Date()) {
+  const nowMs = now.getTime();
+  let items = [];
+  const rawData = payload?.data;
+  if (typeof rawData === 'string') {
+    try {
+      const parsed = JSON.parse(rawData);
+      if (Array.isArray(parsed)) items = parsed;
+    } catch {
+      // plain text fallback
+    }
+  } else if (Array.isArray(rawData)) {
+    items = rawData;
+  }
+
+  if (!items.length) {
+    return {
+      freshItems: [],
+      filteredStaleCount: 0,
+      fallbackSnippet: payload ? JSON.stringify(payload).slice(0, 800) : null
+    };
+  }
+
+  const freshItems = [];
+  let filteredStaleCount = 0;
+
+  for (const item of items) {
+    const rawDate = String(item['日期'] || item.date || item.publish_time || '').trim();
+    const dateMatch = rawDate.match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+    let isoDate = null;
+    let ageDays = null;
+    if (dateMatch) {
+      isoDate = `${dateMatch[1]}-${dateMatch[2].padStart(2, '0')}-${dateMatch[3].padStart(2, '0')}`;
+      const ts = Date.parse(isoDate);
+      if (Number.isFinite(ts)) {
+        ageDays = Math.max(0, Math.round((nowMs - ts) / (24 * 3600 * 1000)));
+      }
+    }
+    if (ageDays != null && ageDays > maxAgeDays) {
+      filteredStaleCount += 1;
+      continue;
+    }
+    const title = String(item['资讯标题'] || item.title || '').trim();
+    const source = String(item['新闻来源'] || item.source || '财经资讯').trim();
+    const content = String(item['资讯内容'] || item.content || '').replace(/\s+/g, ' ').trim();
+    freshItems.push({
+      date: isoDate || '日期未标明',
+      ageDays,
+      source,
+      title: title.slice(0, 90),
+      excerpt: content.slice(0, 220)
+    });
+  }
+
+  return {
+    freshItems: freshItems.slice(0, 5),
+    filteredStaleCount,
+    fallbackSnippet: null
+  };
 }
 
 export function extractIfindCapitalFlow(payload) {
