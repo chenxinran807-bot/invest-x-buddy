@@ -1068,7 +1068,7 @@ export class ResearchHarness {
     if (!thread?.report || this.llmCaller !== callLLM) return;
     const rep = thread.report;
     const genTs = rep.generatedAt;
-    const prompt = `你是一个投资助手的“下一轮追问预测器”。基于刚给用户生成的投研简报，模仿真实 A 股投资者的自然口语，预测用户最可能紧接着问的【一句】具体追问（22–48个汉字，不要引号，不要前缀，不要给买卖指令，直接说人话，像真人顺手追问一样）。
+    const prompt = `你是一个投资助手的“下一轮追问预测器”。基于刚给用户生成的投研简报，模仿真实 A 股投资者的自然口语，预测用户最可能紧接着问的【一句】具体追问（22–45个纯中文汉字，不要引号，不要前缀，严禁夹杂英文单词，不要给买卖指令，像真人顺手追问一样）。
 标的：${rep.targetName || ''}(${rep.targetThscode || ''})
 核心结论：${rep.headline || ''}
 市场故事：${rep.marketStory?.theme || rep.summary || ''}

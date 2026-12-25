@@ -457,8 +457,10 @@ function renderComposerAssist() {
   const rep = state.activeThread?.report;
   const running = isRunningStatus(state.activeThread?.status);
 
-  if (running) {
+  // Once inline ghost next-prompt is active (or while running), hide top pill strip for maximum cleanliness!
+  if (running || getGhostPrompt()) {
     strip.classList.add('hidden');
+    strip.innerHTML = '';
     return;
   }
 
