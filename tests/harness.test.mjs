@@ -11,7 +11,15 @@ import { evaluateGoalCompliance, auditReportCompliance } from '../server/engine/
 import { LiveToolRegistry } from '../server/engine/toolRegistry.mjs';
 import { analyzeTradesAgainstBars } from '../server/engine/tradeReview.mjs';
 import { routeArchetype } from '../server/engine/archetypeRouter.mjs';
-import { computeValuationModel, scanAnomalies, toNumInYi, extractIfindCapitalFlow, filterFreshNews } from '../server/engine/quantEngine.mjs';
+import {
+  computeValuationModel,
+  computeSensitivityMatrix,
+  selectSafeValuationModel,
+  scanAnomalies,
+  toNumInYi,
+  extractIfindCapitalFlow,
+  filterFreshNews
+} from '../server/engine/quantEngine.mjs';
 import { extractTargetCandidates, planResearchTracks } from '../server/engine/researchBoard.mjs';
 import { validateCustomBaseUrl, sanitizeModelName } from '../server/engine/llm.mjs';
 import { runCriticVerification } from '../server/engine/critic.mjs';
@@ -569,6 +577,112 @@ test('17. 多租户物理隔离 + 全局 ¥10 托管预算跨账号共享封顶�
 
     // Path traversal tenant ID must be rejected
     assert.throws(() => mgr.getStore('../evil'), /无效/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('18. 估值沙盘防污染守卫：拦截LLM传入的100份虚拟归一化市值，锁定真实市值并生成联动敏感性矩阵', () => {
+  const realBb = computeValuationModel({
+    targetName: '新易盛',
+    targetThscode: '300502.SZ',
+    marketCapYi: 920,
+    peTtm: 32,
+    psTtm: 10,
+    revenueAnnualYi: 92,
+    profitAnnualYi: 28.75,
+    netMarginPct: 31,
+    growth3YPct: 20,
+    targetPe: 22
+  });
+  assert.equal(realBb.available, true);
+  assert.equal(realBb.sensitivityMatrix.rows.length, 3);
+  assert.equal(realBb.sensitivityMatrix.rows[0].cells.length, 3);
+
+  // LLM mistakenly calls quant_valuation_model with marketCapYi=100 ("100份")
+  const fakeNormalized = computeValuationModel({
+    marketCapYi: 100,
+    revenueAnnualYi: 4.39,
+    profitAnnualYi: 1.93,
+    growth3YPct: 60,
+    targetNetMarginPct: 10,
+    targetPe: 15
+  });
+  const selected = selectSafeValuationModel({
+    bbModel: realBb,
+    latestQuantEv: { raw: fakeNormalized, args: { marketCapYi: 100, growth3YPct: 60, targetNetMarginPct: 10, targetPe: 15 } },
+    knownMarketCapYi: 920,
+    targetName: '新易盛',
+    targetThscode: '300502.SZ'
+  });
+  assert.equal(selected.inputs.marketCapYi, 920, '不得被100份虚拟归一化市值覆盖真实总市值');
+  assert.equal(selected.inputs.targetNetMarginPct, 31, '不得被污染后的低净利率覆盖');
+  assert.equal(selected.targetName, '新易盛');
+
+  // Bidirectional TTM sanity check: oversized / unit-mismatched revenue falls back to mcap / ps
+  const sanity = computeValuationModel({
+    marketCapYi: 500,
+    psTtm: 10,
+    peTtm: 25,
+    revenueAnnualYi: 500000 // wrong unit (e.g. 万 instead of 亿)
+  });
+  assert.equal(sanity.inputs.baseRevTtmYi, 50, '严重偏离 mcap/ps 的异常营收必须自动纠偏至 TTM 口径');
+
+  const mat = computeSensitivityMatrix({
+    marketCapYi: 1000,
+    baseRevTtmYi: 100,
+    growth3YPct: 15,
+    margins: [25, 28, 31],
+    exitPes: [12, 15, 18]
+  });
+  assert.equal(mat.rows.length, 3);
+  assert.equal(mat.rows[1].cells[1].exitPe, 15);
+});
+
+test('19. 管理员监控台鉴权与跨租户聚合脱敏：口令防时序校验、聚合全站统计且绝不泄露密码哈希', () => {
+  const tmpDir = path.join(os.tmpdir(), `ixb-admin-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  try {
+    const auth = new AuthManager(tmpDir);
+    const adminKey = 'test_super_monitor_key_2026';
+    assert.equal(auth.verifyAdminKey('wrong_key', adminKey), false);
+    assert.equal(auth.verifyAdminKey(adminKey, adminKey), true);
+
+    const adminTok = auth.signAdminSession();
+    assert.equal(auth.verifyAdminSession(adminTok)?.role, 'admin');
+    assert.equal(auth.verifyAdminSession(`${adminTok}x`), null);
+
+    const u1 = auth.register({ username: 'chen_invest', password: 'password_secure_99' });
+    const g1 = auth.createGuest();
+    const pubUsers = auth.listUsersPublic();
+    assert.equal(pubUsers.length, 1);
+    assert.equal('hash' in pubUsers[0], false, '公开用户列表绝不能包含密码哈希');
+    assert.equal('salt' in pubUsers[0], false, '公开用户列表绝不能包含盐值');
+
+    const quota = new GlobalQuotaStore(path.join(tmpDir, 'global_quota.json'));
+    const mgr = new TenantStoreManager({ dataDir: tmpDir, quotaStore: quota });
+    const s1 = mgr.getStore(u1.id);
+    s1.touchMeta(u1, { forceSave: true });
+    const t1 = s1.createThread({ goal: '对比新易盛和天孚通信', mode: 'fast', stopRules: {}, faultMode: 'normal' });
+    t1.status = 'COMPLETED';
+    t1.telemetry.totalTokens = 3200;
+    t1.telemetry.estCostCny = 0.12;
+    t1.telemetry.latencyMs = 4500;
+    t1.report = { targetName: '新易盛', targetThscode: '300502.SZ', headline: '测试结论', degraded: false, qaHistory: [] };
+    s1.saveThread(t1);
+
+    const s2 = mgr.getStore(g1.id);
+    s2.touchMeta(g1, { forceSave: true });
+
+    const ov = mgr.getAdminOverview(pubUsers);
+    assert.equal(ov.summary.totalTenants, 2);
+    assert.equal(ov.summary.registeredCount, 1);
+    assert.equal(ov.summary.guestCount, 1);
+    assert.equal(ov.summary.totalThreads, 1);
+    assert.equal(ov.topStocks[0].name, '新易盛');
+
+    const detail = mgr.getAdminThreadDetail(u1.id, t1.id, pubUsers);
+    assert.equal(detail.tenant.username, 'chen_invest');
+    assert.equal(detail.thread.goal, '对比新易盛和天孚通信');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

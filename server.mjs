@@ -24,6 +24,7 @@ const publicToolRegistry = new LiveToolRegistry();
 
 function getTenantContext(user) {
   const store = tenantStores.getStore(user.id);
+  store.touchMeta(user);
   let harness = harnessCache.get(user.id);
   if (!harness) {
     const toolRegistry = new LiveToolRegistry();
@@ -179,6 +180,17 @@ function requireSession(req) {
   return user;
 }
 
+function requireAdminSession(req) {
+  if (!authManager.isAdminConfigured()) {
+    throw new HttpError(503, '监控后台未配置管理员口令（ADMIN_MONITOR_KEY）', 'ADMIN_UNCONFIGURED');
+  }
+  const admin = authManager.getAdminSessionFromRequest(req);
+  if (!admin) {
+    throw new HttpError(401, '需要管理员口令认证', 'ADMIN_AUTH_REQUIRED');
+  }
+  return admin;
+}
+
 function getLlmOverrideFromReq(req, body) {
   const fromHeaderKey = String(req.headers['x-llm-api-key'] || '').trim();
   const apiKeyOverride = fromHeaderKey || (typeof body?.apiKeyOverride === 'string' ? body.apiKeyOverride.trim() : '');
@@ -254,6 +266,7 @@ const server = http.createServer(async (req, res) => {
       }
       const body = await readBody(req);
       const user = authManager.register({ username: body.username, password: body.password });
+      tenantStores.getStore(user.id).touchMeta(user, { forceSave: true });
       const cookie = authManager.buildSetCookieHeader(user, req);
       return sendJson(res, 200, { authenticated: true, user }, { 'Set-Cookie': cookie });
     }
@@ -264,6 +277,7 @@ const server = http.createServer(async (req, res) => {
       }
       const body = await readBody(req);
       const user = authManager.login({ username: body.username, password: body.password });
+      tenantStores.getStore(user.id).touchMeta(user, { forceSave: true });
       const cookie = authManager.buildSetCookieHeader(user, req);
       return sendJson(res, 200, { authenticated: true, user }, { 'Set-Cookie': cookie });
     }
@@ -274,6 +288,7 @@ const server = http.createServer(async (req, res) => {
       }
       await readBody(req);
       const user = authManager.createGuest();
+      tenantStores.getStore(user.id).touchMeta(user, { forceSave: true });
       const cookie = authManager.buildSetCookieHeader(user, req);
       return sendJson(res, 200, { authenticated: true, user }, { 'Set-Cookie': cookie });
     }
@@ -282,6 +297,64 @@ const server = http.createServer(async (req, res) => {
       verifyMutatingRequest(req);
       const clearCookie = authManager.buildClearCookieHeader(req);
       return sendJson(res, 200, { authenticated: false, user: null }, { 'Set-Cookie': clearCookie });
+    }
+
+    // 1.5 Dedicated Admin Monitoring API (isolated cookie + strict rate limit + env key guard)
+    if (pathname === '/api/admin/me' && req.method === 'GET') {
+      const configured = authManager.isAdminConfigured();
+      const admin = configured ? authManager.getAdminSessionFromRequest(req) : null;
+      return sendJson(res, 200, { configured, authenticated: Boolean(admin) });
+    }
+
+    if (pathname === '/api/admin/login' && req.method === 'POST') {
+      if (!checkRateLimit(req, 15, 'admin_auth')) {
+        return sendJson(res, 429, { error: '管理员登录尝试过于频繁，请稍后再试' });
+      }
+      if (!authManager.isAdminConfigured()) {
+        return sendJson(res, 503, { error: '服务端未配置 ADMIN_MONITOR_KEY，监控入口已锁定' });
+      }
+      const body = await readBody(req);
+      if (!authManager.verifyAdminKey(body.key)) {
+        return sendJson(res, 401, { error: '管理员口令错误' });
+      }
+      const cookie = authManager.buildAdminSetCookieHeader(req);
+      return sendJson(res, 200, { authenticated: true }, { 'Set-Cookie': cookie });
+    }
+
+    if (pathname === '/api/admin/logout' && req.method === 'POST') {
+      verifyMutatingRequest(req);
+      const clearCookie = authManager.buildAdminClearCookieHeader(req);
+      return sendJson(res, 200, { authenticated: false }, { 'Set-Cookie': clearCookie });
+    }
+
+    if (pathname === '/api/admin/overview' && req.method === 'GET') {
+      requireAdminSession(req);
+      const overview = tenantStores.getAdminOverview(authManager.listUsersPublic());
+      return sendJson(res, 200, overview);
+    }
+
+    if (pathname === '/api/admin/export' && req.method === 'GET') {
+      requireAdminSession(req);
+      const overview = tenantStores.getAdminOverview(authManager.listUsersPublic());
+      return sendJson(res, 200, overview, {
+        'Content-Disposition': `attachment; filename="invest-x-buddy-monitor-${new Date().toISOString().slice(0, 10)}.json"`
+      });
+    }
+
+    const adminDetailMatch = pathname.match(/^\/api\/admin\/tenants\/([^/]+)\/threads\/([^/]+)$/);
+    if (adminDetailMatch && req.method === 'GET') {
+      requireAdminSession(req);
+      let tId;
+      let thrId;
+      try {
+        tId = decodeURIComponent(adminDetailMatch[1]);
+        thrId = decodeURIComponent(adminDetailMatch[2]);
+      } catch {
+        throw new HttpError(400, '无效参数');
+      }
+      const detail = tenantStores.getAdminThreadDetail(tId, thrId, authManager.listUsersPublic());
+      if (!detail) return sendJson(res, 404, { error: '未找到对应的用户研究记录' });
+      return sendJson(res, 200, detail);
     }
 
     // 2. All Other /api/* Endpoints Strictly Require Authenticated Session + Tenant Isolation
@@ -486,7 +559,10 @@ const server = http.createServer(async (req, res) => {
     }
     let decodedRel;
     try {
-      decodedRel = decodeURIComponent(pathname === '/' ? '/index.html' : pathname);
+      const mappedPath = (pathname === '/' || pathname === '')
+        ? '/index.html'
+        : (pathname === '/admin' || pathname === '/admin/' ? '/admin.html' : pathname);
+      decodedRel = decodeURIComponent(mappedPath);
     } catch {
       return sendJson(res, 400, { error: 'Bad Request' });
     }

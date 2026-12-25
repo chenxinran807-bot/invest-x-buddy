@@ -11,7 +11,9 @@ import path from 'node:path';
 import { CONFIG } from '../config.mjs';
 
 export const SESSION_COOKIE_NAME = 'ixb_session';
+export const ADMIN_COOKIE_NAME = 'ixb_admin_session';
 const SESSION_TTL_SEC = 7 * 24 * 3600; // 7 days
+const ADMIN_SESSION_TTL_SEC = 24 * 3600; // 24 hours
 
 function loadOrCreateSecret(dataDir = CONFIG.dataDir) {
   if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
@@ -209,6 +211,89 @@ export class AuthManager {
       'HttpOnly',
       'Path=/',
       'SameSite=Lax',
+      'Max-Age=0'
+    ];
+    if (isHttps) parts.push('Secure');
+    return parts.join('; ');
+  }
+
+  listUsersPublic() {
+    return this.users.map(u => ({
+      id: u.id,
+      username: u.username,
+      createdAt: u.createdAt || null
+    }));
+  }
+
+  isAdminConfigured(adminKeyOverride = null) {
+    const key = String(adminKeyOverride ?? process.env.ADMIN_MONITOR_KEY ?? CONFIG.adminMonitorKey ?? '').trim();
+    return key.length >= 8;
+  }
+
+  verifyAdminKey(inputKey, adminKeyOverride = null) {
+    const expected = String(adminKeyOverride ?? process.env.ADMIN_MONITOR_KEY ?? CONFIG.adminMonitorKey ?? '').trim();
+    if (expected.length < 8) return false;
+    const provided = String(inputKey || '').trim();
+    if (!provided) return false;
+    const a = crypto.createHash('sha256').update(provided).digest();
+    const b = crypto.createHash('sha256').update(expected).digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  signAdminSession() {
+    const payload = {
+      role: 'admin',
+      exp: Math.floor(Date.now() / 1000) + ADMIN_SESSION_TTL_SEC
+    };
+    const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const sig = crypto.createHmac('sha256', `${this.secret}:admin`).update(encoded).digest('base64url');
+    return `${encoded}.${sig}`;
+  }
+
+  verifyAdminSession(token) {
+    if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+    const [encoded, sig] = token.split('.');
+    if (!encoded || !sig) return null;
+    const expectedSig = crypto.createHmac('sha256', `${this.secret}:admin`).update(encoded).digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    try {
+      const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+      if (payload?.role !== 'admin' || !payload?.exp) return null;
+      if (payload.exp < Math.floor(Date.now() / 1000)) return null;
+      return { role: 'admin', exp: payload.exp };
+    } catch {
+      return null;
+    }
+  }
+
+  getAdminSessionFromRequest(req) {
+    const cookies = parseCookies(req.headers.cookie || '');
+    return this.verifyAdminSession(cookies[ADMIN_COOKIE_NAME]);
+  }
+
+  buildAdminSetCookieHeader(req) {
+    const token = this.signAdminSession();
+    const isHttps = req?.headers?.['x-forwarded-proto'] === 'https' || Boolean(process.env.RAILWAY_ENVIRONMENT);
+    const parts = [
+      `${ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}`,
+      'HttpOnly',
+      'Path=/',
+      'SameSite=Strict',
+      `Max-Age=${ADMIN_SESSION_TTL_SEC}`
+    ];
+    if (isHttps) parts.push('Secure');
+    return parts.join('; ');
+  }
+
+  buildAdminClearCookieHeader(req) {
+    const isHttps = req?.headers?.['x-forwarded-proto'] === 'https' || Boolean(process.env.RAILWAY_ENVIRONMENT);
+    const parts = [
+      `${ADMIN_COOKIE_NAME}=`,
+      'HttpOnly',
+      'Path=/',
+      'SameSite=Strict',
       'Max-Age=0'
     ];
     if (isHttps) parts.push('Secure');

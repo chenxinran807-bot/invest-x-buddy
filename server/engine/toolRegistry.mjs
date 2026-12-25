@@ -144,11 +144,13 @@ export class LiveToolRegistry {
         provider: '确定性估值与 Price-in 引擎',
         permission: 'READ_STANDARD',
         estCostCny: 0.0005,
-        description: '外置确定性数学工具：输入总市值、TTM营收/净利与假设增速/净利率/合理PE，精确计算保守/中性/乐观三档远期估值及反向 Price-in 增速，严禁心算。',
+        description: '外置确定性数学工具：必须输入标的真实总市值（亿元）、真实TTM营收/净利与假设增速/净利率/合理PE，精确计算保守/中性/乐观三档远期估值及反向 Price-in 增速。严禁传入"100份"等虚拟归一化数值冒充总市值。',
         parameters: {
           type: 'object',
           properties: {
-            marketCapYi: { type: 'number', description: '当前总市值（亿元）' },
+            targetName: { type: 'string', description: '标的中文简称，如 新易盛' },
+            targetThscode: { type: 'string', description: '标的证券代码，如 300502.SZ' },
+            marketCapYi: { type: 'number', description: '标的真实当前总市值（亿元，严禁传归一化100份）' },
             revenueAnnualYi: { type: 'number', description: '基准年化营收（亿元）' },
             profitAnnualYi: { type: 'number', description: '基准年化净利润（亿元）' },
             growth3YPct: { type: 'number', description: '假设未来 3 年年化复合增速（%）' },

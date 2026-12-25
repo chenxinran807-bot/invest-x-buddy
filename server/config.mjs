@@ -38,7 +38,8 @@ export const CONFIG = {
   llmModel: env('LLM_MODEL', 'k3.2-flash'),
   llmUserAgent: env('LLM_USER_AGENT', 'KimiCLI/1.0'),
   hostedTotalMaxCostCny: Number(env('HOSTED_TOTAL_MAX_COST_CNY', '10')),
-  dataDir: path.resolve(process.cwd(), '.data')
+  adminMonitorKey: env('ADMIN_MONITOR_KEY', ''),
+  dataDir: env('DATA_DIR', path.resolve(process.cwd(), '.data'))
 };
 
 export function getPublicHealth() {

@@ -432,6 +432,8 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
   });
 
   const valuationModel = computeValuationModel({
+    targetName,
+    targetThscode,
     marketCapYi: ifindFundamentals?.marketCapYi,
     peTtm: valItem?.pe_ttm,
     psTtm: valItem?.ps_ttm,
@@ -492,8 +494,9 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
       );
     }
 
-    // For head-to-head multi-stock comparisons, also pull latest financial quality for compared peer(s) in parallel!
+    // For head-to-head multi-stock comparisons, pull financial quality AND real market cap/revenue for compared peer(s) in parallel!
     let peerFinancials = [];
+    const peerIfindMap = {};
     if (explicitPeers.length > 0) {
       for (const peer of explicitPeers.slice(0, 2)) {
         deepTasks.push(
@@ -513,10 +516,27 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
               revYoy: ind.calculate_operating_income_yoy_growth_ratio ?? null,
               profitYoy: ind.calculate_parent_holder_net_profit_yoy_growth_ratio ?? null,
               grossMargin: ind.sale_gross_margin ?? null,
+              netMargin: ind.sale_net_interest_ratio ?? null,
               roe: ind.index_weighted_avg_roe ?? null,
               deductRoe: ind.index_deduct_weighted_avg_roe ?? null,
               cashContent: ind.net_profit_cash_content ?? null
             });
+          }).catch(() => {})
+        );
+        deepTasks.push(
+          wrapTimed(() => ifind.callIfindTool('get_security_indicators', {
+            market: 'A股',
+            query: `${peer.name || peer.thscode} 总市值 营业收入 归母净利润 扣非净利润`
+          })).then(res => {
+            const fEv = recordEvidence(thread, {
+              tool: 'ifind_core_financials',
+              args: { target: peer.name || peer.thscode },
+              res,
+              ok: true
+            });
+            if (fEv.quality === 'OK') {
+              peerIfindMap[peer.thscode] = extractIfindFundamentals(fEv.raw?.payload);
+            }
           }).catch(() => {})
         );
       }
@@ -551,6 +571,42 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
     await Promise.allSettled(deepTasks);
     if (peerFinancials.length) {
       thread._peerFinancials = peerFinancials;
+    }
+    thread._peerIfindMap = peerIfindMap;
+  }
+
+  // Build authoritative multi-stock valuationModels (primary + compared explicit peers with REAL market caps)
+  const valuationModels = [];
+  if (valuationModel?.available) {
+    valuationModels.push(valuationModel);
+  }
+  if (explicitPeers.length > 0) {
+    const peerCompRows = peerEvidence?.raw?.peer_comparison || [];
+    const peerFinList = thread._peerFinancials || [];
+    const peerFundByCode = thread._peerIfindMap || {};
+    for (const peer of explicitPeers.slice(0, 2)) {
+      const pVal = peerCompRows.find(r => r.thscode === peer.thscode) || null;
+      const pFin = peerFinList.find(f => f.thscode === peer.thscode) || null;
+      const pFund = peerFundByCode[peer.thscode] || null;
+      const pArch = routeArchetype({ goal, targetName: peer.name, targetThscode: peer.thscode });
+      const pVm = computeValuationModel({
+        targetName: peer.name,
+        targetThscode: peer.thscode,
+        marketCapYi: pFund?.marketCapYi,
+        peTtm: pVal?.pe_ttm,
+        psTtm: pVal?.ps_ttm,
+        pbMrq: pVal?.pb_mrq,
+        revenueAnnualYi: pFund?.revenueYi,
+        profitAnnualYi: pFund?.netProfitYi,
+        deductProfitAnnualYi: pFund?.deductProfitYi,
+        netMarginPct: pFin?.netMargin,
+        growth3YPct: pArch.defaultGrowth3Y,
+        targetPe: pArch.defaultTargetPe,
+        archetypeId: pArch.id
+      });
+      if (pVm?.available) {
+        valuationModels.push(pVm);
+      }
     }
   }
 
@@ -610,6 +666,7 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
     technicals,
     capitalFlow,
     valuationModel,
+    valuationModels,
     anomalies,
     recentNotices,
     freshNews: freshNews.freshItems,

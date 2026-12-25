@@ -268,12 +268,118 @@ export function buildFinancialTrend(periods = []) {
   };
 }
 
+export function computeSensitivityMatrix({
+  marketCapYi,
+  baseRevTtmYi,
+  growth3YPct,
+  margins = [],
+  exitPes = []
+} = {}) {
+  const mcap = toNum(marketCapYi);
+  const baseRev = toNum(baseRevTtmYi);
+  const g = toNum(growth3YPct);
+  if (!mcap || mcap <= 0 || !baseRev || baseRev <= 0 || g == null) return null;
+
+  const rev3yYi = round(baseRev * ((1 + g / 100) ** 3), 2);
+  const cleanMargins = margins.map(toNum).filter(v => v != null && v > 0 && v <= 90).slice(0, 5);
+  const cleanPes = exitPes.map(toNum).filter(v => v != null && v >= 3 && v <= 150).slice(0, 5);
+  if (!cleanMargins.length || !cleanPes.length) return null;
+
+  const rows = cleanMargins.map(m => {
+    const profit3yYi = round(rev3yYi * (m / 100), 2);
+    const impliedPe3y = profit3yYi > 0 ? round(mcap / profit3yYi, 1) : null;
+    const cells = cleanPes.map(pe => {
+      const estMcap3yYi = round(profit3yYi * pe, 1);
+      const upsidePct = mcap > 0 ? round(((estMcap3yYi / mcap) - 1) * 100, 1) : null;
+      return {
+        netMarginPct: round(m, 1),
+        exitPe: round(pe, 1),
+        profit3yYi,
+        impliedPe3y,
+        estMcap3yYi,
+        upsidePct
+      };
+    });
+    return { netMarginPct: round(m, 1), profit3yYi, impliedPe3y, cells };
+  });
+
+  return {
+    marketCapYi: round(mcap, 2),
+    baseRevTtmYi: round(baseRev, 2),
+    growth3YPct: round(g, 1),
+    rev3yYi,
+    margins: cleanMargins.map(v => round(v, 1)),
+    exitPes: cleanPes.map(v => round(v, 1)),
+    rows
+  };
+}
+
+/**
+ * Guard against LLM normalized ("set market cap = 100 units") or mismatched-stock
+ * quant_valuation_model calls contaminating the authoritative real-data valuation sandbox.
+ */
+export function selectSafeValuationModel({
+  bbModel = null,
+  latestQuantEv = null,
+  prevModel = null,
+  knownMarketCapYi = null,
+  targetName = null,
+  targetThscode = null
+} = {}) {
+  const tagModel = (m) => {
+    if (!m) return null;
+    return {
+      ...m,
+      targetName: m.targetName || targetName || null,
+      targetThscode: m.targetThscode || targetThscode || null
+    };
+  };
+
+  const authModel = bbModel?.available ? bbModel : (prevModel?.available ? prevModel : null);
+  const refMcap = toNum(knownMarketCapYi) ?? toNum(authModel?.inputs?.marketCapYi);
+  const qRaw = latestQuantEv?.raw?.available ? latestQuantEv.raw : null;
+
+  if (qRaw) {
+    const qMcap = toNum(qRaw.inputs?.marketCapYi);
+    const looksNormalized100 = qMcap === 100 && (!refMcap || Math.abs(refMcap - 100) / Math.max(refMcap, 1) > 0.15);
+    const divergesFromTruth = refMcap && qMcap && (Math.abs(qMcap - refMcap) / refMcap > 0.15);
+
+    if (!looksNormalized100 && !divergesFromTruth) {
+      if (authModel && latestQuantEv?.args) {
+        const merged = computeValuationModel({
+          targetName: targetName || authModel.targetName,
+          targetThscode: targetThscode || authModel.targetThscode,
+          marketCapYi: authModel.inputs.marketCapYi,
+          peTtm: authModel.inputs.peTtm,
+          psTtm: authModel.inputs.psTtm,
+          pbMrq: authModel.inputs.pbMrq,
+          revenueAnnualYi: authModel.inputs.baseRevTtmYi,
+          profitAnnualYi: authModel.inputs.baseProfitTtmYi,
+          netMarginPct: authModel.observedMarginPct,
+          growth3YPct: latestQuantEv.args.growth3YPct ?? authModel.inputs.growth3YPct,
+          targetNetMarginPct: latestQuantEv.args.targetNetMarginPct ?? authModel.inputs.targetNetMarginPct,
+          targetPe: latestQuantEv.args.targetPe ?? authModel.inputs.targetPe,
+          archetypeId: authModel.archetypeId
+        });
+        return tagModel(merged);
+      }
+      if (!authModel) {
+        return tagModel(qRaw);
+      }
+    }
+  }
+
+  return tagModel(authModel || bbModel || prevModel || null);
+}
+
 /**
  * Deterministic 3-Scenario Forward Valuation & Reverse Price-in Engine.
  * Handles profitable growth, high-margin fair-value distortion, loss-making tech,
  * and cyclical/PB-ROE archetypes cleanly without mathematical contradictions.
  */
 export function computeValuationModel({
+  targetName = null,
+  targetThscode = null,
   marketCapYi = null,
   peTtm = null,
   psTtm = null,
@@ -301,16 +407,16 @@ export function computeValuationModel({
   if (profTtm == null && mcap && pe && pe !== 0) {
     profTtm = round(mcap / pe, 2);
   }
-  // Annualize quarterly figures using PS_TTM / PE_TTM implied TTM base
+  // Bidirectional TTM sanity normalization using PS_TTM / PE_TTM implied TTM base
   if (mcap && ps && ps > 0) {
     const impliedRevTtm = mcap / ps;
-    if (!revTtm || revTtm < impliedRevTtm * 0.72) {
+    if (!revTtm || revTtm < impliedRevTtm * 0.65 || revTtm > impliedRevTtm * 1.65) {
       revTtm = round(impliedRevTtm, 2);
     }
   }
-  if (mcap && pe && pe > 0) {
+  if (mcap && pe && pe > 0 && pe < 200) {
     const impliedProfTtm = mcap / pe;
-    if (profTtm == null || profTtm < impliedProfTtm * 0.72) {
+    if (profTtm == null || profTtm <= 0 || profTtm < impliedProfTtm * 0.65 || profTtm > impliedProfTtm * 1.65) {
       profTtm = round(impliedProfTtm, 2);
     }
   }
@@ -324,6 +430,8 @@ export function computeValuationModel({
   if (!mcap || mcap <= 0 || !revTtm || revTtm <= 0) {
     return {
       available: false,
+      targetName,
+      targetThscode,
       reason: '缺少有效总市值或正向 TTM 营收基准，暂不进行定量估值推演（避免估算失真）。'
     };
   }
@@ -411,8 +519,30 @@ export function computeValuationModel({
     priceInVerdict += `（周期股提示：当前 PB_MRQ=${pb ?? '—'}x，周期景气高点不宜直接线性外推盈利，需结合商品价格与 PB 分位交叉判断。）`;
   }
 
+  const marginStep = safeMargin >= 20 ? 3 : 2;
+  const peStep = Math.max(3, Math.round(safeTargetPe * 0.2));
+  const defaultMargins = [
+    round(Math.max(1, safeMargin - marginStep), 1),
+    round(safeMargin, 1),
+    round(Math.min(65, safeMargin + marginStep), 1)
+  ];
+  const defaultExitPes = [
+    round(Math.max(5, safeTargetPe - peStep), 1),
+    round(safeTargetPe, 1),
+    round(safeTargetPe + peStep, 1)
+  ];
+  const sensitivityMatrix = computeSensitivityMatrix({
+    marketCapYi: mcap,
+    baseRevTtmYi: baseRev,
+    growth3YPct: safeGrowth,
+    margins: defaultMargins,
+    exitPes: defaultExitPes
+  });
+
   return {
     available: true,
+    targetName,
+    targetThscode,
     archetypeId,
     modelModeLabel,
     isLossMaking,
@@ -446,6 +576,7 @@ export function computeValuationModel({
       verdict: priceInVerdict
     },
     scenarios,
+    sensitivityMatrix,
     formulaNote: '公式：3年后预计营收 = TTM营收 × (1+增速)³；3年后预计净利 = 预计营收 × 稳态净利率；远期隐含PE = 当前总市值 / 3年后预计净利。纯敏感性情景测算，不构成目标价或收益承诺。'
   };
 }

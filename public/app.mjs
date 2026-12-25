@@ -255,6 +255,171 @@ function calcLocalValuation(baseInputs, growth3YPct, targetNetMarginPct, targetP
   return { scenarios, priceInProfitYi, priceInCagr, priceInRevNeedYi, priceInRevCagr, priceInLine };
 }
 
+function calcSensitivityMatrixLocal(baseInputs, growth3YPct, margins, exitPes) {
+  const r = (n, d = 1) => Math.round(n * (10 ** d)) / (10 ** d);
+  const mcap = Number(baseInputs.marketCapYi);
+  const baseRev = Number(baseInputs.baseRevTtmYi);
+  const g = Number(growth3YPct);
+  const rev3yYi = r(baseRev * ((1 + g / 100) ** 3), 2);
+  const rows = margins.map(m => {
+    const cleanM = Math.max(0.5, Math.min(85, Number(m) || 1));
+    const profit3yYi = r(rev3yYi * (cleanM / 100), 2);
+    const impliedPe3y = profit3yYi > 0 ? r(mcap / profit3yYi, 1) : null;
+    const cells = exitPes.map(pe => {
+      const cleanPe = Math.max(3, Math.min(150, Number(pe) || 10));
+      const estMcap3yYi = r(profit3yYi * cleanPe, 1);
+      const upsidePct = mcap > 0 ? r(((estMcap3yYi / mcap) - 1) * 100, 1) : null;
+      return { netMarginPct: cleanM, exitPe: cleanPe, estMcap3yYi, upsidePct, impliedPe3y };
+    });
+    return { netMarginPct: cleanM, profit3yYi, impliedPe3y, cells };
+  });
+  return { rev3yYi, rows };
+}
+
+function xmlEsc(v) {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildLiveExcelXml(models = [], overridesByKey = {}) {
+  const sheets = models.filter(m => m?.available && m.inputs).map((vm, idx) => {
+    const key = vm.targetThscode || vm.targetName || `s${idx}`;
+    const ov = overridesByKey[key] || {};
+    const mcap = Number(vm.inputs.marketCapYi);
+    const baseRev = Number(vm.inputs.baseRevTtmYi);
+    const baseProf = vm.inputs.baseProfitTtmYi != null ? Number(vm.inputs.baseProfitTtmYi) : '';
+    const g = ov.growth3YPct ?? vm.inputs.growth3YPct;
+    const mMid = ov.targetNetMarginPct ?? vm.inputs.targetNetMarginPct;
+    const peMid = ov.targetPe ?? vm.inputs.targetPe;
+    const mStep = mMid >= 20 ? 3 : 2;
+    const peStep = Math.max(3, Math.round(peMid * 0.2));
+    const margins = ov.margins || [Math.max(1, mMid - mStep), mMid, Math.min(65, mMid + mStep)];
+    const exitPes = ov.exitPes || [Math.max(5, peMid - peStep), peMid, peMid + peStep];
+    const sheetTitle = String(vm.targetName || vm.targetThscode || `标的${idx + 1}`).replace(/[\\/*?:\[\]]/g, '').slice(0, 28) || `Sheet${idx + 1}`;
+
+    return `
+  <Worksheet ss:Name="${xmlEsc(sheetTitle)}">
+    <Table>
+      <Column ss:Width="170"/>
+      <Column ss:Width="115"/>
+      <Column ss:Width="115"/>
+      <Column ss:Width="115"/>
+      <Column ss:Width="115"/>
+      <Row><Cell ss:StyleID="title"><Data ss:Type="String">${xmlEsc(`${vm.targetName || ''} (${vm.targetThscode || ''}) 估值敏感性联动模型（蓝字可直接修改，黑字公式自动重算）`)}</Data></Cell></Row>
+      <Row/>
+      <Row><Cell ss:StyleID="hdr"><Data ss:Type="String">核心假设参数</Data></Cell><Cell ss:StyleID="hdr"><Data ss:Type="String">数值</Data></Cell><Cell ss:StyleID="hdr"><Data ss:Type="String">单位 / 说明</Data></Cell></Row>
+      <Row><Cell><Data ss:Type="String">当前总市值</Data></Cell><Cell ss:StyleID="input"><Data ss:Type="Number">${mcap}</Data></Cell><Cell><Data ss:Type="String">亿元（基准输入）</Data></Cell></Row>
+      <Row><Cell><Data ss:Type="String">基准 TTM 营收</Data></Cell><Cell ss:StyleID="input"><Data ss:Type="Number">${baseRev}</Data></Cell><Cell><Data ss:Type="String">亿元（基准输入）</Data></Cell></Row>
+      <Row><Cell><Data ss:Type="String">基准 TTM 净利润</Data></Cell><Cell ss:StyleID="input">${baseProf !== '' ? `<Data ss:Type="Number">${baseProf}</Data>` : `<Data ss:Type="String">—</Data>`}</Cell><Cell><Data ss:Type="String">亿元（参考基准）</Data></Cell></Row>
+      <Row><Cell><Data ss:Type="String">3年营收年化增速 (%)</Data></Cell><Cell ss:StyleID="input"><Data ss:Type="Number">${g}</Data></Cell><Cell><Data ss:Type="String">可修改，例如 15 表示 15%</Data></Cell></Row>
+      <Row><Cell><Data ss:Type="String">3年后预计营收（公式）</Data></Cell><Cell ss:StyleID="calc" ss:Formula="=R5C2*(1+R7C2/100)^3"><Data ss:Type="Number">0</Data></Cell><Cell><Data ss:Type="String">亿元（自动联动 =R5C2*(1+R7C2/100)^3）</Data></Cell></Row>
+      <Row/>
+      <Row><Cell ss:StyleID="hdr"><Data ss:Type="String">敏感性矩阵①：3年后预计市值（亿元）</Data></Cell></Row>
+      <Row>
+        <Cell ss:StyleID="hdr"><Data ss:Type="String">净利率(%) \\ 退出PE(x)</Data></Cell>
+        <Cell ss:StyleID="inputHdr"><Data ss:Type="Number">${exitPes[0]}</Data></Cell>
+        <Cell ss:StyleID="inputHdr"><Data ss:Type="Number">${exitPes[1]}</Data></Cell>
+        <Cell ss:StyleID="inputHdr"><Data ss:Type="Number">${exitPes[2]}</Data></Cell>
+        <Cell ss:StyleID="hdr"><Data ss:Type="String">3年后预计净利(亿)</Data></Cell>
+      </Row>
+      ${margins.map((m, rIdx) => {
+        const rowNum = 12 + rIdx;
+        return `<Row>
+        <Cell ss:StyleID="inputHdr"><Data ss:Type="Number">${m}</Data></Cell>
+        <Cell ss:StyleID="calc" ss:Formula="=R8C2*(RC1/100)*R11C2"><Data ss:Type="Number">0</Data></Cell>
+        <Cell ss:StyleID="calc" ss:Formula="=R8C2*(RC1/100)*R11C3"><Data ss:Type="Number">0</Data></Cell>
+        <Cell ss:StyleID="calc" ss:Formula="=R8C2*(RC1/100)*R11C4"><Data ss:Type="Number">0</Data></Cell>
+        <Cell ss:StyleID="calc" ss:Formula="=R8C2*(R${rowNum}C1/100)"><Data ss:Type="Number">0</Data></Cell>
+      </Row>`;
+      }).join('\n      ')}
+      <Row/>
+      <Row><Cell ss:StyleID="hdr"><Data ss:Type="String">敏感性矩阵②：较当前总市值情景偏离度（%）</Data></Cell></Row>
+      <Row>
+        <Cell ss:StyleID="hdr"><Data ss:Type="String">净利率(%) \\ 退出PE(x)</Data></Cell>
+        <Cell ss:StyleID="hdr" ss:Formula="=R11C2"><Data ss:Type="Number">0</Data></Cell>
+        <Cell ss:StyleID="hdr" ss:Formula="=R11C3"><Data ss:Type="Number">0</Data></Cell>
+        <Cell ss:StyleID="hdr" ss:Formula="=R11C4"><Data ss:Type="Number">0</Data></Cell>
+        <Cell ss:StyleID="hdr"><Data ss:Type="String">隐含3年远期PE</Data></Cell>
+      </Row>
+      ${margins.map((_, rIdx) => {
+        const srcRow = 12 + rIdx;
+        return `<Row>
+        <Cell ss:StyleID="hdr" ss:Formula="=R${srcRow}C1"><Data ss:Type="Number">0</Data></Cell>
+        <Cell ss:StyleID="pct" ss:Formula="=(R${srcRow}C2-R4C2)/R4C2"><Data ss:Type="Number">0</Data></Cell>
+        <Cell ss:StyleID="pct" ss:Formula="=(R${srcRow}C3-R4C2)/R4C2"><Data ss:Type="Number">0</Data></Cell>
+        <Cell ss:StyleID="pct" ss:Formula="=(R${srcRow}C4-R4C2)/R4C2"><Data ss:Type="Number">0</Data></Cell>
+        <Cell ss:StyleID="calc" ss:Formula="=IF(R${srcRow}C5&gt;0,R4C2/R${srcRow}C5,0)"><Data ss:Type="Number">0</Data></Cell>
+      </Row>`;
+      }).join('\n      ')}
+      <Row/>
+      <Row><Cell><Data ss:Type="String">免责声明：纯敏感性情景测算模型，不构成目标价、涨跌预测或收益承诺。由 投资 X Buddy 导出。</Data></Cell></Row>
+    </Table>
+  </Worksheet>`;
+  }).join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+  xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+  <Styles>
+    <Style ss:ID="title"><Font ss:Bold="1" ss:Size="12"/></Style>
+    <Style ss:ID="hdr"><Font ss:Bold="1"/><Interior ss:Color="#F4F0EC" ss:Pattern="Solid"/></Style>
+    <Style ss:ID="input"><Font ss:Bold="1" ss:Color="#1D4ED8"/><Interior ss:Color="#EFF6FF" ss:Pattern="Solid"/><NumberFormat ss:Format="0.00"/></Style>
+    <Style ss:ID="inputHdr"><Font ss:Bold="1" ss:Color="#1D4ED8"/><Interior ss:Color="#EFF6FF" ss:Pattern="Solid"/><NumberFormat ss:Format="0.0"/></Style>
+    <Style ss:ID="calc"><NumberFormat ss:Format="0.00"/></Style>
+    <Style ss:ID="pct"><NumberFormat ss:Format="+0.0%;-0.0%;0.0%"/></Style>
+  </Styles>
+  ${sheets}
+</Workbook>`;
+}
+
+function renderRichInlineAnswer(rawText = '') {
+  const text = String(rawText || '').trim();
+  if (!text) return '';
+  const lines = text.split(/\r?\n/);
+  const blocks = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i].trim();
+    if (line.startsWith('|') && i + 1 < lines.length && /^\|[\s:-]+\|/.test(lines[i + 1].trim())) {
+      const headers = line.split('|').slice(1, -1).map(s => s.trim());
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        rows.push(lines[i].trim().split('|').slice(1, -1).map(s => s.trim()));
+        i += 1;
+      }
+      blocks.push(`<div class="table-scroll" style="margin:8px 0;"><table class="fin-table"><thead><tr>${headers.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${escapeHtml(fmtNumText(c))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+      continue;
+    }
+    if (line) {
+      blocks.push(`<p class="qa-para">${escapeHtml(fmtNumText(line))}</p>`);
+    }
+    i += 1;
+  }
+  return blocks.join('');
+}
+
+function renderStageMeterHtml(stage = '') {
+  if (!stage) return '';
+  const stages = ['低位磨底', '催化刚起', '主升走强', '高位等兑现', '回调消化'];
+  const idx = stages.indexOf(stage);
+  if (idx < 0) return '';
+  return `
+    <div class="stage-meter" aria-label="行情阶段温度条">
+      ${stages.map((s, i) => `
+        <div class="stage-step ${i === idx ? 'is-current' : i < idx ? 'is-passed' : ''}">
+          <span class="stage-bar"></span>
+          <span class="stage-label">${escapeHtml(s)}</span>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
 /**
  * Conservative new-stock detection:
  * NEVER misfires on short follow-ups ("毛利率怎么样" / "看看现金流" / "查一下公告" / "机构调研").
@@ -981,15 +1146,53 @@ function renderScenarioCardsHtml(scenarios) {
   }).join('');
 }
 
+function renderSensitivityGridBodyHtml(matrix) {
+  if (!matrix?.rows?.length) return '';
+  return matrix.rows.map((row, rIdx) => `
+    <tr>
+      <td class="sheet-input-cell">
+        <input class="sheet-num-input" data-sheet-margin="${rIdx}" type="number" step="0.5" min="1" max="80" value="${row.netMarginPct}" aria-label="净利率假设 ${rIdx + 1}" /><span>%</span>
+      </td>
+      ${row.cells.map(c => {
+        const pctStr = c.upsidePct == null ? '—' : `${c.upsidePct >= 0 ? '+' : '−'}${Math.abs(c.upsidePct)}%`;
+        const cls = c.upsidePct == null ? '' : (c.upsidePct >= 0 ? 'is-up' : 'is-down');
+        return `<td class="sheet-calc-cell" title="公式：3年后预计营收(${matrix.rev3yYi}亿) × ${c.netMarginPct}% × ${c.exitPe}x">
+          <div class="sheet-mcap">¥${c.estMcap3yYi}亿</div>
+          <div class="sheet-pct ${cls}">${pctStr}</div>
+        </td>`;
+      }).join('')}
+      <td class="sheet-meta-cell">
+        <div>¥${row.profit3yYi}亿</div>
+        <div class="micro">${row.impliedPe3y != null ? `${row.impliedPe3y}x` : '—'}</div>
+      </td>
+    </tr>
+  `).join('');
+}
+
+function getActiveValuationModels(rep) {
+  const list = Array.isArray(rep?.valuationModels) && rep.valuationModels.length > 0
+    ? rep.valuationModels.filter(m => m?.available && m.inputs)
+    : (rep?.valuationModel?.available && rep.valuationModel.inputs ? [rep.valuationModel] : []);
+  return list;
+}
+
 function renderValuationSandboxHtml(rep, threadId) {
-  const vm = rep.valuationModel;
-  if (!vm?.available || !vm.inputs) return '';
-  const ov = state.sandboxOverrides[threadId] || {};
+  const models = getActiveValuationModels(rep);
+  if (!models.length) return '';
+  const activeKey = state.sandboxOverrides[`${threadId}__active`] || (models[0].targetThscode || models[0].targetName || '0');
+  const vm = models.find(m => (m.targetThscode || m.targetName) === activeKey) || models[0];
+  const vmKey = vm.targetThscode || vm.targetName || '0';
+  const ovKey = `${threadId}::${vmKey}`;
+  const ov = state.sandboxOverrides[ovKey] || state.sandboxOverrides[threadId] || {};
+
   const gVal = ov.growth3YPct ?? vm.inputs.growth3YPct;
   const mVal = ov.targetNetMarginPct ?? vm.inputs.targetNetMarginPct;
   const peVal = ov.targetPe ?? vm.inputs.targetPe;
+  const mStep = mVal >= 20 ? 3 : 2;
+  const peStep = Math.max(3, Math.round(peVal * 0.2));
+  const margins = ov.margins || [Math.max(1, Math.round((mVal - mStep) * 10) / 10), mVal, Math.min(65, Math.round((mVal + mStep) * 10) / 10)];
+  const exitPes = ov.exitPes || [Math.max(5, Math.round((peVal - peStep) * 10) / 10), peVal, Math.round((peVal + peStep) * 10) / 10];
 
-  // Dynamic slider bounds so high-growth / low-margin stocks never clip initial values
   const gMin = Math.min(-15, Math.floor(vm.inputs.growth3YPct - 15));
   const gMax = Math.max(60, Math.ceil(vm.inputs.growth3YPct + 25));
   const mMin = 1;
@@ -998,25 +1201,38 @@ function renderValuationSandboxHtml(rep, threadId) {
   const peMax = Math.max(65, Math.ceil(vm.inputs.targetPe + 20));
 
   const live = calcLocalValuation(vm.inputs, gVal, mVal, peVal);
+  const matrix = calcSensitivityMatrixLocal(vm.inputs, gVal, margins, exitPes);
+  const labelName = vm.targetName || rep.targetName || '当前标的';
+
+  const tabsHtml = models.length > 1
+    ? `<div class="sheet-tabs" role="tablist">
+        ${models.map(m => {
+          const k = m.targetThscode || m.targetName || '0';
+          const active = k === vmKey;
+          return `<button type="button" class="sheet-tab ${active ? 'active' : ''}" data-vm-tab="${escapeHtml(k)}">${escapeHtml(m.targetName || k)} <span class="micro">¥${m.inputs.marketCapYi}亿</span></button>`;
+        }).join('')}
+      </div>`
+    : '';
 
   return `
-    <div id="valSandbox">
+    <div id="valSandbox" data-vm-key="${escapeHtml(vmKey)}">
+      ${tabsHtml}
       <div class="item-meta-row" style="margin-bottom:6px;">
         <div class="item-meta-left">
-          <strong style="font-size:12.5px;">${escapeHtml(vm.modelModeLabel || '交互式估值沙盘')}</strong>
-          <span class="kind-tag kind-infer">情景假设偏离度</span>
+          <strong style="font-size:12.5px;">${escapeHtml(labelName)} · ${escapeHtml(vm.modelModeLabel || '可编辑估值工作表')}</strong>
+          <span class="kind-tag kind-infer">蓝字可改 · 实时联动</span>
         </div>
         <div class="btn-row">
+          <button id="exportExcelBtn" class="btn btn-xs" title="下载带真实 Excel 公式链接的 .xls 工作簿">导出活公式 Excel</button>
           <button id="resetSandboxBtn" class="btn btn-xs">重置</button>
           <button id="askSandboxBtn" class="btn btn-xs btn-primary">按此假设追问</button>
         </div>
       </div>
-      <div class="micro" style="color:var(--ink-2);margin-bottom:6px;">
-        基准：总市值 ¥${vm.inputs.marketCapYi} 亿 · TTM营收约 ¥${vm.inputs.baseRevTtmYi} 亿${vm.inputs.baseProfitTtmYi != null ? ` · TTM净利约 ¥${fmtNumText(vm.inputs.baseProfitTtmYi)} 亿` : ''}
+      <div class="micro" style="color:var(--ink-2);margin-bottom:8px;">
+        基准（${escapeHtml(labelName)}${vm.targetThscode ? ` ${escapeHtml(vm.targetThscode)}` : ''}）：真实总市值 <strong>¥${vm.inputs.marketCapYi} 亿</strong> · TTM营收约 ¥${vm.inputs.baseRevTtmYi} 亿${vm.inputs.baseProfitTtmYi != null ? ` · TTM净利约 ¥${fmtNumText(vm.inputs.baseProfitTtmYi)} 亿` : ''}
       </div>
       ${vm.isCyclicalWarning ? `<div class="micro" style="color:var(--warn-text);background:var(--warn-bg);border:1px solid #EAE0C8;padding:6px 9px;border-radius:8px;margin-bottom:8px;">周期股提示：当前市净率 PB 约 ${vm.inputs.pbMrq ?? '—'}x，景气高点不宜直接线性外推 PE，建议结合商品周期与 PB 分位交叉判断。</div>` : ''}
 
-      <!-- Scenarios Placed ABOVE Sliders so mobile thumb dragging watches numbers update live in view! -->
       <div id="sbScenarios" class="scenario-grid">
         ${renderScenarioCardsHtml(live.scenarios)}
       </div>
@@ -1036,7 +1252,28 @@ function renderValuationSandboxHtml(rep, threadId) {
         </div>
       </div>
 
-      <div id="sbPriceInLine" class="micro" style="color:var(--ink);background:var(--fill);padding:7px 10px;border-radius:8px;line-height:1.5;">
+      <div class="live-sheet-wrap">
+        <div class="live-sheet-head">
+          <span><strong>敏感性联动工作表（3年后预计市值 / 情景偏离度）</strong></span>
+          <span class="micro">3年后预计营收 <strong id="sbRev3yVal">¥${matrix.rev3yYi}亿</strong> · 点击蓝色数字可直接改</span>
+        </div>
+        <div class="table-scroll">
+          <table class="fin-table sheet-table">
+            <thead>
+              <tr>
+                <th>净利率 \ 退出PE</th>
+                ${exitPes.map((pe, cIdx) => `<th class="sheet-input-th"><input class="sheet-num-input" data-sheet-pe="${cIdx}" type="number" step="1" min="3" max="150" value="${pe}" aria-label="退出PE假设 ${cIdx + 1}" /><span>x</span></th>`).join('')}
+                <th>3年净利 / 远期PE</th>
+              </tr>
+            </thead>
+            <tbody id="sbMatrixBody">
+              ${renderSensitivityGridBodyHtml(matrix)}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="sbPriceInLine" class="micro" style="color:var(--ink);background:var(--fill);padding:7px 10px;border-radius:8px;line-height:1.5;margin-top:8px;">
         <strong>反推当前市值预期：</strong>${escapeHtml(live.priceInLine)}
       </div>
       <div class="micro" style="margin-top:6px;">${escapeHtml(vm.formulaNote || '说明：纯敏感性情景测算，百分比为情景假设偏离度，不构成目标涨幅或收益承诺。')}</div>
@@ -1140,16 +1377,22 @@ function renderArtifact() {
   const compHtml = rep.complianceNotice ? `<div class="alert alert-compliance"><strong>边界提示：</strong>${escapeHtml(rep.complianceNotice)}</div>` : '';
   const degHtml = rep.degraded ? `<div class="alert alert-danger"><strong>数据异常提示：</strong><ul style="margin:4px 0 0 18px;padding:0;">${rep.degradationReasons.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul></div>` : '';
 
-  // Q&A Follow-up History Timeline (never loses prior answers!)
+  // Q&A Follow-up History Timeline (supports Markdown tables + quick jump to live editable Excel sheet)
   const qaList = rep.qaHistory?.length
     ? rep.qaHistory
     : (rep.followupAnswer ? [{ question: '最新追问', answer: rep.followupAnswer, degraded: false }] : []);
+  const hasModels = getActiveValuationModels(rep).length > 0;
   const followupHtml = qaList.length
     ? `<div class="qa-timeline">
         ${qaList.slice(0, 3).map((qa, idx) => `
           <div class="followup-box ${qa.degraded ? 'degraded' : ''}">
-            <div class="followup-title">${idx === 0 ? '最新追问直答' : '历史追问'} · ${escapeHtml((qa.question || '').slice(0, 42))}</div>
-            <div class="item-body-text" style="color:var(--ink);">${escapeHtml(qa.answer)}</div>
+            <div class="followup-title">
+              <span>${idx === 0 ? '最新追问直答' : '历史追问'} · ${escapeHtml((qa.question || '').slice(0, 42))}</span>
+              ${idx === 0 && hasModels && /(敏感性|九宫格|表格|excel|测算|市盈率|净利率|估值)/i.test(qa.question || '')
+                ? `<button type="button" id="jumpSandboxBtn" class="btn btn-xs">打开可改表格 / 导出 Excel ↓</button>`
+                : ''}
+            </div>
+            <div class="item-body-text" style="color:var(--ink);">${renderRichInlineAnswer(qa.answer)}</div>
           </div>
         `).join('')}
       </div>`
@@ -1283,17 +1526,18 @@ function renderArtifact() {
       </details>`
     : '';
 
-  // L2 Drawer A: Interactive Valuation Sandbox + Forward Scenario (collapsed by default so casual investors aren't overwhelmed!)
+  // L2 Drawer A: Interactive Valuation Sandbox + Live Editable Sensitivity Excel Sheet
   const vm = rep.valuationModel;
+  const vmModels = getActiveValuationModels(rep);
   const baseSc = vm?.scenarios?.[1];
   const l2ValPreview = baseSc
-    ? `中性 ${baseSc.upsidePct >= 0 ? `+${baseSc.upsidePct}%` : `−${Math.abs(baseSc.upsidePct)}%`} · 远期PE ${baseSc.impliedPe3y ?? '—'}x`
+    ? `${vmModels.length > 1 ? `${vmModels.length}只标的 · ` : ''}中性 ${baseSc.upsidePct >= 0 ? `+${baseSc.upsidePct}%` : `−${Math.abs(baseSc.upsidePct)}%`} · 可改表格`
     : '自己调假设测算';
-  const asksValExplicit = /(估值|市盈率|PE|贵不贵|便宜|Price-?in|测算|空间)/i.test(t.goal || '');
-  const l2ValuationDrawer = (vm?.available || rep.forwardScenario)
-    ? `<details class="l2-drawer" ${asksValExplicit ? 'open' : ''}>
+  const asksValExplicit = Boolean(rep.autoExpandSandbox) || /(估值|市盈率|PE|贵不贵|便宜|Price-?in|测算|空间|敏感性|九宫格|表格|excel)/i.test(t.goal || '');
+  const l2ValuationDrawer = (vmModels.length > 0 || rep.forwardScenario)
+    ? `<details id="valDrawer" class="l2-drawer" ${asksValExplicit ? 'open' : ''}>
         <summary>
-          <span>自己算贵不贵（交互估值沙盘）</span>
+          <span>可编辑估值与敏感性工作表（支持导出 Excel）</span>
           <span class="l2-summary-right"><span class="l2-preview">${escapeHtml(l2ValPreview)}</span></span>
         </summary>
         <div class="l2-body">
@@ -1440,20 +1684,35 @@ function renderArtifact() {
       })()
     : '';
 
-  // Market Story & Narrative Card (What story the market is trading right now!)
+  // Concept-first Retail Story Card (Visual stage meter + bite-sized narrative + next catalyst)
   const ms = rep.marketStory;
+  const storyBullets = ms?.narrative
+    ? ms.narrative
+        .split(/(?<=[。！？])\s*/)
+        .map(s => s.trim())
+        .filter(Boolean)
+        .slice(0, 4)
+    : [];
+  const conceptChips = [
+    rep.archetype?.shortTag,
+    rep.primaryRegime?.type,
+    ms?.marketStage
+  ].filter(Boolean);
   const storyHtml = (ms && (ms.theme || ms.narrative))
     ? `<div class="story-card">
         <div class="story-head">
-          <span class="story-kicker">市场正在交易的故事</span>
-          <div class="btn-row" style="gap:5px;">
-            ${ms.marketStage ? `<span class="story-stage">${escapeHtml(ms.marketStage)}</span>` : ''}
+          <span class="story-kicker">核心概念主线</span>
+          <div class="btn-row" style="gap:5px;flex-wrap:wrap;">
+            ${conceptChips.map((chip, idx) => `<span class="${idx === conceptChips.length - 1 && ms.marketStage ? 'story-stage' : 'concept-chip'}">${escapeHtml(chip)}</span>`).join('')}
             ${citesHtml(ms.evidenceIds)}
           </div>
         </div>
         ${ms.theme ? `<div class="story-theme">${escapeHtml(ms.theme)}</div>` : ''}
-        ${ms.narrative ? `<div class="story-body">${escapeHtml(ms.narrative)}</div>` : ''}
-        ${ms.nextCatalyst ? `<div class="story-catalyst"><strong>下一催化节点：</strong>${escapeHtml(ms.nextCatalyst)}</div>` : ''}
+        ${renderStageMeterHtml(ms.marketStage)}
+        ${storyBullets.length > 1
+          ? `<ul class="story-points">${storyBullets.map(b => `<li>${escapeHtml(b)}</li>`).join('')}</ul>`
+          : (ms.narrative ? `<div class="story-body">${escapeHtml(ms.narrative)}</div>` : '')}
+        ${ms.nextCatalyst ? `<div class="story-catalyst"><strong>接下来盯什么：</strong>${escapeHtml(ms.nextCatalyst)}</div>` : ''}
       </div>`
     : '';
 
@@ -1516,35 +1775,149 @@ function renderArtifact() {
     };
   }
 
-  // Bind interactive valuation sandbox sliders & reset button
+  const jumpSandboxBtn = $('jumpSandboxBtn');
+  if (jumpSandboxBtn) {
+    jumpSandboxBtn.onclick = () => {
+      const dr = $('valDrawer');
+      if (dr) {
+        dr.open = true;
+        dr.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    };
+  }
+
+  // Bind interactive valuation sandbox sliders, editable Excel-like matrix cells, multi-stock tabs & live-formula Excel export
+  const sbRoot = $('valSandbox');
   const sbGrowth = $('sbGrowth');
   const sbMargin = $('sbMargin');
   const sbPe = $('sbPe');
-  if (sbGrowth && sbMargin && sbPe && rep.valuationModel?.inputs) {
-    const updateSandbox = () => {
+  const activeModels = getActiveValuationModels(rep);
+  if (sbRoot && sbGrowth && sbMargin && sbPe && activeModels.length > 0) {
+    const vmKey = sbRoot.dataset.vmKey || (activeModels[0].targetThscode || activeModels[0].targetName || '0');
+    const curVm = activeModels.find(m => (m.targetThscode || m.targetName) === vmKey) || activeModels[0];
+    const ovKey = `${t.id}::${vmKey}`;
+
+    const readSheetAxes = () => {
+      const mInputs = Array.from(sbRoot.querySelectorAll('[data-sheet-margin]'));
+      const peInputs = Array.from(sbRoot.querySelectorAll('[data-sheet-pe]'));
+      const margins = mInputs.map(el => Math.max(0.5, Math.min(85, Number(el.value) || curVm.inputs.targetNetMarginPct)));
+      const exitPes = peInputs.map(el => Math.max(3, Math.min(150, Number(el.value) || curVm.inputs.targetPe)));
+      return { margins, exitPes };
+    };
+
+    const recalcAll = ({ syncAxesFromSliders = false } = {}) => {
       const g = Number(sbGrowth.value);
       const m = Number(sbMargin.value);
       const pe = Number(sbPe.value);
-      state.sandboxOverrides[t.id] = { growth3YPct: g, targetNetMarginPct: m, targetPe: pe };
       $('sbGrowthVal').textContent = `${g}%`;
       $('sbMarginVal').textContent = `${m}%`;
       $('sbPeVal').textContent = `${pe}x`;
-      const live = calcLocalValuation(rep.valuationModel.inputs, g, m, pe);
+
+      let { margins, exitPes } = readSheetAxes();
+      if (syncAxesFromSliders) {
+        const mStep = m >= 20 ? 3 : 2;
+        const peStep = Math.max(3, Math.round(pe * 0.2));
+        margins = [Math.max(1, Math.round((m - mStep) * 10) / 10), m, Math.min(65, Math.round((m + mStep) * 10) / 10)];
+        exitPes = [Math.max(5, Math.round((pe - peStep) * 10) / 10), pe, Math.round((pe + peStep) * 10) / 10];
+        sbRoot.querySelectorAll('[data-sheet-pe]').forEach((el, idx) => { el.value = exitPes[idx]; });
+      }
+
+      state.sandboxOverrides[ovKey] = { growth3YPct: g, targetNetMarginPct: m, targetPe: pe, margins, exitPes };
+      const live = calcLocalValuation(curVm.inputs, g, m, pe);
       $('sbScenarios').innerHTML = renderScenarioCardsHtml(live.scenarios);
       $('sbPriceInLine').innerHTML = `<strong>反推当前市值预期：</strong>${escapeHtml(live.priceInLine)}`;
+
+      const matrix = calcSensitivityMatrixLocal(curVm.inputs, g, margins, exitPes);
+      const revEl = $('sbRev3yVal');
+      if (revEl) revEl.textContent = `¥${matrix.rev3yYi}亿`;
+      const bodyEl = $('sbMatrixBody');
+      if (bodyEl) {
+        if (syncAxesFromSliders) {
+          bodyEl.innerHTML = renderSensitivityGridBodyHtml(matrix);
+          bindSheetInputs();
+        } else {
+          // Update calculated cells in-place without losing focus on the cell the user is typing in
+          const rows = bodyEl.querySelectorAll('tr');
+          matrix.rows.forEach((row, rIdx) => {
+            const tr = rows[rIdx];
+            if (!tr) return;
+            const calcTds = tr.querySelectorAll('.sheet-calc-cell');
+            row.cells.forEach((c, cIdx) => {
+              const td = calcTds[cIdx];
+              if (!td) return;
+              const pctStr = c.upsidePct == null ? '—' : `${c.upsidePct >= 0 ? '+' : '−'}${Math.abs(c.upsidePct)}%`;
+              const cls = c.upsidePct == null ? '' : (c.upsidePct >= 0 ? 'is-up' : 'is-down');
+              td.title = `公式：3年后预计营收(${matrix.rev3yYi}亿) × ${c.netMarginPct}% × ${c.exitPe}x`;
+              td.innerHTML = `<div class="sheet-mcap">¥${c.estMcap3yYi}亿</div><div class="sheet-pct ${cls}">${pctStr}</div>`;
+            });
+            const metaTd = tr.querySelector('.sheet-meta-cell');
+            if (metaTd) {
+              metaTd.innerHTML = `<div>¥${row.profit3yYi}亿</div><div class="micro">${row.impliedPe3y != null ? `${row.impliedPe3y}x` : '—'}</div>`;
+            }
+          });
+        }
+      }
     };
-    sbGrowth.oninput = updateSandbox;
-    sbMargin.oninput = updateSandbox;
-    sbPe.oninput = updateSandbox;
+
+    const bindSheetInputs = () => {
+      sbRoot.querySelectorAll('[data-sheet-margin], [data-sheet-pe]').forEach(inp => {
+        inp.oninput = () => {
+          const { margins, exitPes } = readSheetAxes();
+          if (margins[1]) {
+            sbMargin.value = Math.min(Number(sbMargin.max), Math.max(Number(sbMargin.min), Math.round(margins[1])));
+          }
+          if (exitPes[1]) {
+            sbPe.value = Math.min(Number(sbPe.max), Math.max(Number(sbPe.min), Math.round(exitPes[1])));
+          }
+          recalcAll({ syncAxesFromSliders: false });
+        };
+      });
+    };
+
+    sbGrowth.oninput = () => recalcAll({ syncAxesFromSliders: false });
+    sbMargin.oninput = () => recalcAll({ syncAxesFromSliders: true });
+    sbPe.oninput = () => recalcAll({ syncAxesFromSliders: true });
+    bindSheetInputs();
+
+    sbRoot.querySelectorAll('[data-vm-tab]').forEach(tabBtn => {
+      tabBtn.onclick = () => {
+        state.sandboxOverrides[`${t.id}__active`] = tabBtn.dataset.vmTab;
+        renderArtifact();
+        const dr = $('valDrawer');
+        if (dr) dr.open = true;
+      };
+    });
+
+    const exportExcelBtn = $('exportExcelBtn');
+    if (exportExcelBtn) {
+      exportExcelBtn.onclick = () => {
+        const overridesByKey = {};
+        for (const m of activeModels) {
+          const k = m.targetThscode || m.targetName || '0';
+          if (state.sandboxOverrides[`${t.id}::${k}`]) {
+            overridesByKey[k] = state.sandboxOverrides[`${t.id}::${k}`];
+          }
+        }
+        const xml = buildLiveExcelXml(activeModels, overridesByKey);
+        const blob = new Blob([xml], { type: 'application/vnd.ms-excel;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        const baseName = activeModels.map(m => m.targetName || m.targetThscode).join('_vs_') || rep.targetName || 'valuation';
+        a.download = `InvestXBuddy_${baseName}_敏感性联动模型.xls`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+        showToast('已导出带活公式 Excel 工作簿（修改蓝色假设格即可全表自动重算）');
+      };
+    }
 
     const resetBtn = $('resetSandboxBtn');
     if (resetBtn) {
       resetBtn.onclick = () => {
+        delete state.sandboxOverrides[ovKey];
         delete state.sandboxOverrides[t.id];
-        sbGrowth.value = rep.valuationModel.inputs.growth3YPct;
-        sbMargin.value = rep.valuationModel.inputs.targetNetMarginPct;
-        sbPe.value = rep.valuationModel.inputs.targetPe;
-        updateSandbox();
+        renderArtifact();
+        const dr = $('valDrawer');
+        if (dr) dr.open = true;
         showToast('已恢复基准假设');
       };
     }
@@ -1552,7 +1925,8 @@ function renderArtifact() {
     const askBtn = $('askSandboxBtn');
     if (askBtn) {
       askBtn.onclick = () => {
-        sendFollowUp(`如果我假设 ${rep.targetName} 未来 3 年营收年化增速为 ${sbGrowth.value}%、稳态净利率 ${sbMargin.value}%、市场给予 ${sbPe.value}x 估值，这个假设对照公司最新财报与行业现实是否过于乐观或保守？有哪些硬证伪指标？`);
+        const targetLabel = curVm.targetName || rep.targetName;
+        sendFollowUp(`如果我假设 ${targetLabel} 未来 3 年营收年化增速为 ${sbGrowth.value}%、稳态净利率 ${sbMargin.value}%、市场给予 ${sbPe.value}x 估值，这个假设对照公司最新财报与行业现实是否过于乐观或保守？有哪些硬证伪指标？`);
       };
     }
   }

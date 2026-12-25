@@ -4,7 +4,7 @@ import { callLLM } from './llm.mjs';
 import { PERMISSION_TIERS } from './toolRegistry.mjs';
 import { runParallelBlackboard } from './researchBoard.mjs';
 import { runCriticVerification } from './critic.mjs';
-import { parseMarkdownTables } from './quantEngine.mjs';
+import { parseMarkdownTables, selectSafeValuationModel } from './quantEngine.mjs';
 
 export const DEFAULT_STOP_RULES = {
   maxSteps: 14,
@@ -37,6 +37,7 @@ const SYSTEM_PROMPT = `你是「同花顺 iFinD · 投资 X Buddy」——一位
 1. 若上下文已提供【结构化研究黑板（Blackboard）】，其中的行情、近期新闻（已过滤超 90 天旧闻）、公告、财报、机构一致预期、确定性估值推演和主力资金均已核验完成：
    - 严禁篡改黑板数字，严禁错读报告期，严禁把超 90 天旧闻包装成最新催化；必须引用对应的证据编号（如 E1、E2）。
    - 若为多标的对比（isHeadToHeadCompare=true），先用大白话讲清两家公司各自在市场里代表什么不同故事与定位，再对比核心差异。
+   - **估值测算铁律**：所有情景推演必须严格基于黑板中的**真实总市值（亿元）与真实 TTM 营收/利润**，**严禁将市值虚拟折算成“100份”传入 quant_valuation_model 或用假想份额替代真实亿元市值**；若用户要求看多组合敏感性/九宫格表格，除简短文字结论外，系统会自动生成可编辑联动敏感性工作表与带活公式的 Excel，你只需在文字中给出清晰对照表（Markdown 表格）与核心分歧即可。
    - 若用户提出条件选股诉求，请调用 ifind_screen_securities 获取客观候选清单，将前 8 只候选填入 peerTable（第一列写「简称 (代码)」）。
 2. 严守合规红线：严禁输出确定性涨跌预测、收益承诺或直接买卖/点位/仓位/评级指令（不得出现“建议买入/卖出/建仓/止损位设在/目标价为/推荐买入/稳赚/明天必涨”等表述）。
 3. 若存在异常/缺失/过期/降级证据，必须用大白话坦诚说明缺口，严禁基于异常字段输出正常结论。
@@ -1006,6 +1007,36 @@ export class ResearchHarness {
       });
     }
 
+    const safeValuationModel = selectSafeValuationModel({
+      bbModel: bb?.valuationModel || null,
+      latestQuantEv,
+      prevModel: prevReport?.valuationModel || null,
+      knownMarketCapYi: bb?.ifindFundamentals?.marketCapYi ?? bb?.valuationModel?.inputs?.marketCapYi ?? prevReport?.valuationModel?.inputs?.marketCapYi ?? null,
+      targetName,
+      targetThscode
+    });
+
+    const rawModels = Array.isArray(bb?.valuationModels) && bb.valuationModels.length > 0
+      ? bb.valuationModels
+      : (Array.isArray(prevReport?.valuationModels) ? prevReport.valuationModels : []);
+    const valuationModels = [];
+    const seenVmCodes = new Set();
+    if (safeValuationModel?.available) {
+      valuationModels.push(safeValuationModel);
+      seenVmCodes.add(safeValuationModel.targetThscode || safeValuationModel.targetName || 'primary');
+    }
+    for (const m of rawModels) {
+      if (!m?.available) continue;
+      const key = m.targetThscode || m.targetName || '';
+      if (key && !seenVmCodes.has(key)) {
+        seenVmCodes.add(key);
+        valuationModels.push(m);
+      }
+    }
+
+    const activeQueryText = `${followUpQuestion || ''} ${thread.goal || ''}`;
+    const autoExpandSandbox = /(敏感性|九宫格|表格|excel|测算|情景|市盈率组合|净利率.*市盈率|退出市盈率)/i.test(activeQueryText);
+
     const report = {
       mode: thread.mode || 'fast',
       archetype: bb?.archetype || prevReport?.archetype || null,
@@ -1017,8 +1048,10 @@ export class ResearchHarness {
       followupAnswer: cleanFollowupAnswer,
       qaHistory: qaHistory.slice(0, 8),
       primaryRegime: parsed.primaryRegime || prevReport?.primaryRegime || null,
-      priceInHeadline: parsed.priceInHeadline || bb?.valuationModel?.reversePriceIn?.verdict || '',
-      valuationModel: latestQuantEv?.raw || bb?.valuationModel || prevReport?.valuationModel || null,
+      priceInHeadline: parsed.priceInHeadline || safeValuationModel?.reversePriceIn?.verdict || '',
+      valuationModel: safeValuationModel,
+      valuationModels,
+      autoExpandSandbox,
       financialTrend: bb?.financialTrend || prevReport?.financialTrend || null,
       capitalFlow: bb?.capitalFlow || prevReport?.capitalFlow || null,
       anomalies: bb?.anomalies || prevReport?.anomalies || [],
