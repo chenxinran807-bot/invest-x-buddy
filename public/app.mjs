@@ -183,6 +183,7 @@ function setWatchSubTab(sub) {
 
 function openInspectorTab(tabName) {
   $('appShell').classList.add('inspector-open');
+  document.body.classList.add('inspector-open');
   $('toggleInspectorBtn')?.classList.add('active');
   if (window.innerWidth < 1024) setMobileTab('harness');
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
@@ -711,8 +712,8 @@ function renderThreads() {
     ? `<div class="micro" style="padding:4px 0;">${q ? '没有匹配的历史研究' : '暂无历史研究'}</div>`
     : list.map(t => `
       <div class="item-box clickable ${state.activeThread?.id === t.id ? 'active' : ''}" data-tid="${escapeHtml(t.id)}">
-        <div class="item-meta-row" style="margin-bottom:2px;">
-          <strong style="font-weight:500;line-height:1.4;font-size:12.5px;">${escapeHtml(t.title)}</strong>
+        <div class="item-meta-row" style="margin-bottom:3px;align-items:flex-start;gap:8px;">
+          <strong class="thread-title-clamp">${escapeHtml(t.title)}</strong>
           <span class="badge ${t.status === 'COMPLETED' ? 'badge-ok' : t.status === 'DEGRADED' || t.status === 'STOPPED' ? 'badge-err' : t.status === 'AWAITING_APPROVAL' ? 'badge-warn' : 'badge-run'}">${t.status === 'COMPLETED' ? '已完成' : t.status === 'AWAITING_APPROVAL' ? '待确认' : t.status === 'DEGRADED' ? '已降级' : t.status === 'STOPPED' ? '已停止' : '研究中'}</span>
         </div>
         <div class="micro">${t.mode === 'deep' ? '深研 · ' : ''}${Number(t.evidenceCount) || 0} 条数据出处</div>
@@ -1684,7 +1685,7 @@ function renderArtifact() {
       })()
     : '';
 
-  // Concept-first Retail Story Card (Visual stage meter + bite-sized narrative + next catalyst)
+  // Concept-first Retail Story Card (Visual stage meter + bite-sized narrative + clean tag hierarchy)
   const ms = rep.marketStory;
   const storyBullets = ms?.narrative
     ? ms.narrative
@@ -1693,18 +1694,14 @@ function renderArtifact() {
         .filter(Boolean)
         .slice(0, 4)
     : [];
-  const conceptChips = [
-    rep.archetype?.shortTag,
-    rep.primaryRegime?.type,
-    ms?.marketStage
-  ].filter(Boolean);
+  const primaryConceptTag = rep.archetype?.shortTag || rep.primaryRegime?.type || '';
   const storyHtml = (ms && (ms.theme || ms.narrative))
     ? `<div class="story-card">
         <div class="story-head">
           <span class="story-kicker">核心概念主线</span>
-          <div class="btn-row" style="gap:5px;flex-wrap:wrap;">
-            ${conceptChips.map((chip, idx) => `<span class="${idx === conceptChips.length - 1 && ms.marketStage ? 'story-stage' : 'concept-chip'}">${escapeHtml(chip)}</span>`).join('')}
-            ${citesHtml(ms.evidenceIds)}
+          <div class="btn-row" style="gap:6px;flex-wrap:wrap;">
+            ${primaryConceptTag ? `<span class="concept-chip">${escapeHtml(primaryConceptTag)}</span>` : ''}
+            ${ms.marketStage ? `<span class="story-stage">${escapeHtml(ms.marketStage)}</span>` : ''}
           </div>
         </div>
         ${ms.theme ? `<div class="story-theme">${escapeHtml(ms.theme)}</div>` : ''}
@@ -1712,7 +1709,10 @@ function renderArtifact() {
         ${storyBullets.length > 1
           ? `<ul class="story-points">${storyBullets.map(b => `<li>${escapeHtml(b)}</li>`).join('')}</ul>`
           : (ms.narrative ? `<div class="story-body">${escapeHtml(ms.narrative)}</div>` : '')}
-        ${ms.nextCatalyst ? `<div class="story-catalyst"><strong>接下来盯什么：</strong>${escapeHtml(ms.nextCatalyst)}</div>` : ''}
+        ${(ms.nextCatalyst || ms.evidenceIds?.length) ? `<div class="story-catalyst" style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <div style="flex:1;min-width:200px;">${ms.nextCatalyst ? `<strong>接下来盯什么：</strong>${escapeHtml(ms.nextCatalyst)}` : ''}</div>
+          ${ms.evidenceIds?.length ? `<div class="btn-row" style="gap:4px;">${citesHtml(ms.evidenceIds)}</div>` : ''}
+        </div>` : ''}
       </div>`
     : '';
 
@@ -2370,6 +2370,7 @@ $('clearSearchBtn').onclick = () => {
 
 $('toggleInspectorBtn').onclick = () => {
   const open = $('appShell').classList.toggle('inspector-open');
+  document.body.classList.toggle('inspector-open', open);
   $('toggleInspectorBtn').classList.toggle('active', open);
 };
 
