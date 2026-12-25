@@ -278,6 +278,7 @@ test('6. 量化引擎：万元单位换算、亏损股分支、负营收守卫�
   assert.equal(toNumInYi('8500万元', '主力净流入'), 0.85);
   assert.equal(toNumInYi('-3200', '主力净流入额（单位：万元）'), -0.32);
   assert.equal(toNumInYi('280.48', '总市值（单位：亿元）'), 280.48);
+  assert.equal(toNumInYi('1.91', '总市值（单位：万亿元）'), 19100);
 
   const cf = extractIfindCapitalFlow({
     data: { answer: '|日期|主力净流入额（单位：万元）|换手率（单位：%）|\n|---|---|---|\n|20261224|5000|3.2|\n|20261223|-2000|2.8|' }

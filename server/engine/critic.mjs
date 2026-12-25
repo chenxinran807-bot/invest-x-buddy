@@ -80,6 +80,9 @@ export function runCriticVerification(report, evidenceList = [], blackboard = nu
     }
   }
 
+  if (report.marketStory && typeof report.marketStory === 'object') {
+    report.marketStory.evidenceIds = cleanEvIdList(report.marketStory.evidenceIds, validEvIds, fixes, 'marketStory');
+  }
   if (report.forwardScenario && typeof report.forwardScenario === 'object') {
     report.forwardScenario.evidenceIds = cleanEvIdList(report.forwardScenario.evidenceIds, validEvIds, fixes, 'forwardScenario');
   }

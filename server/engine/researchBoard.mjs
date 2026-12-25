@@ -223,6 +223,10 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
     return val;
   };
 
+  const today = new Date();
+  const endDateStr = today.toISOString().slice(0, 10);
+  const startDateStr = new Date(today.getTime() - 35 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+
   const trackPromises = {
     quote: wrapTimed(() => fuyao.getQuoteSnapshot(targetThscode)),
     kline: wrapTimed(() => fuyao.getHistoricalKline(targetThscode, 375)),
@@ -267,8 +271,11 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
       market: 'A股',
       query: `${targetName || targetThscode} 近5日主力资金净流入 换手率 融资余额`
     })),
-    trendingNews: wrapTimed(() => ifind.callIfindTool('search_trending_news', {
-      query: `${targetName || targetThscode} 最新催化 订单 行业动态`
+    recentNews: wrapTimed(() => ifind.callIfindTool('search_news', {
+      query: `${targetName || targetThscode} ${explicitPeers.map(p => p.name).join(' ')} 行业动态 业绩 催化 市场逻辑`,
+      size: 5,
+      time_start: startDateStr,
+      time_end: endDateStr
     }))
   };
 
@@ -294,7 +301,7 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
   saveTrack('notices', 'fuyao_notice_list', { thscode: targetThscode });
   saveTrack('ifindFund', 'ifind_core_financials', { target: targetName || targetThscode });
   saveTrack('capitalFlow', 'ifind_capital_flow', { target: targetName || targetThscode });
-  saveTrack('trendingNews', 'ifind_search_trending_news', { query: `${targetName || targetThscode} 最新催化` });
+  saveTrack('recentNews', 'ifind_search_news', { query: `${targetName || targetThscode} 近期新闻与催化` });
 
   const quoteItem = evMap.quote?.raw?.items?.[0] || null;
   const valItem = evMap.valuation?.quality === 'OK' ? (evMap.valuation?.raw?.items?.[0] || null) : null;
@@ -462,7 +469,7 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
       notices: evMap.notices?.id,
       fundamentals: evMap.ifindFund?.id,
       capitalFlow: evMap.capitalFlow?.id,
-      trendingNews: evMap.trendingNews?.id,
+      recentNews: evMap.recentNews?.id,
       peerComparison: peerEvidence?.id || null,
       institutionalResearch: drillEvidence?.id || null
     },
@@ -489,8 +496,8 @@ export async function runParallelBlackboard({ thread, goal, mode = 'fast', fault
     valuationModel,
     anomalies,
     recentNotices: (evMap.notices?.raw?.items || []).slice(0, 6).map(n => ({ date: n.date, title: n.title })),
-    newsSnippet: evMap.trendingNews?.quality === 'OK'
-      ? JSON.stringify(evMap.trendingNews.raw?.payload || {}).slice(0, 900)
+    newsSnippet: evMap.recentNews?.quality === 'OK'
+      ? JSON.stringify(evMap.recentNews.raw?.payload || {}).slice(0, 1400)
       : null,
     peerComparison: peerEvidence?.raw?.peer_comparison || null,
     peerFinancials: thread._peerFinancials || null,

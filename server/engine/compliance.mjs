@@ -80,7 +80,7 @@ export const COMPLIANCE_SKIP_KEYS = new Set([
   'audit', 'criticGate', 'complianceNotice', 'chart', 'baseline', 'valuationModel',
   'financialTrend', 'capitalFlow', 'technicals', 'archetype', 'mode', 'targetThscode',
   'targetName', 'generatedAt', 'degraded', 'degradationReasons', 'question', 'evidenceIds',
-  'evidenceId', 'kind', 'rawField', 'ts'
+  'evidenceId', 'kind', 'rawField', 'ts', 'marketTicker'
 ]);
 
 function collectVisibleTexts(obj, prefix = '', acc = []) {

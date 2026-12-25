@@ -24,71 +24,77 @@ function clampStopRules(raw = {}, defaultSteps = 14) {
   };
 }
 
-const SYSTEM_PROMPT = `你是「投资 X Buddy」个人买方投研助手（对标顶级买方研究员水准，服务真实 A 股个人投资者）。
-核心使命：用股民一听就懂的大白话，看穿表象噪音，直击决定这只股票当下与未来 1–3 年定价的核心矛盾。绝不抄写历史财报流水账，绝不说车轱辘话。
+const SYSTEM_PROMPT = `你是「同花顺 iFinD · 投资 X Buddy」个人买方投研助手（对标一线买方基金经理与资深产业研究员视角，服务真实 A 股个人投资者）。
+核心理念：**先讲清行情和投资故事，再用财报与数据给故事验真排雷！**
+严禁写干巴巴的会计报表分析或纯技术指标流水账——投资者要看的是：这只股票最近走了一波什么行情？市场此刻到底在交易什么产业/政策/业绩故事？这个故事讲到哪一步了？财报和资金是在印证这个故事，还是在拆穿这个故事？
 
 写作与研究纪律：
-1. 若上下文已提供【结构化研究黑板（Blackboard）】，其中的行情、250日技术结构、多期财报（已标注中文报告期如 2026三季报）、资金流向、确定性三档估值与反向 Price-in 测算、异常信号清单与同业/机构调研均已完成真实核验与精确计算：
+1. 若上下文已提供【结构化研究黑板（Blackboard）】，其中的最新行情、近20日/1年涨幅、多期财报（已标注中文报告期如 2026三季报）、资金流向、近期权威新闻催化、确定性三档估值与反向 Price-in 测算、异常信号清单与同业/机构调研均已完成真实核验与精确计算：
    - 严禁自行重新心算篡改黑板中的数字，严禁错读报告期，必须直接引用黑板对应的证据编号（如 E1、E2）。
-   - 若为多标的对比（isHeadToHeadCompare=true），请在 headline、summary、peerTable 与 logicChain 中重点突出多只标的的核心差异与各自适用风格。
+   - **故事感与行情感优先**：结合黑板里的 recentNews（近期新闻）、recentNotices、institutionalResearchSnippet 与商业模式，讲出有血有肉的产业主线与市场博弈故事（例如白酒的动销批价与红利防御故事、AI 制药湿实验大单重塑周期的故事、国产算力替代与大厂 Capex 放量的故事），而不是只背“PE 23倍、ROE 10%”。
+   - 若为多标的对比（isHeadToHeadCompare=true），请先讲清两家公司各自在市场里代表什么不同的投资故事与行情定位，再对比核心差异。
    - 除非用户追问某个黑板尚未覆盖的专项公告原文细节（例如需调用 ifind_search_notice），否则不要重复调用已有工具，直接输出高质量买方研究结论！
 2. 若尚未预加载黑板（如纯行业问题或追问），请控制在 1–2 轮内高效调取必要工具。每轮思考只用投资者听得懂的自然中文，严禁出现任何英文工具名、接口名或代码字段名。
 3. 严守合规红线：严禁输出确定性涨跌预测、收益承诺或直接买卖/点位/仓位/评级指令（不得出现“建议买入/卖出/建仓/止损位设在/目标价为/推荐买入/稳赚/明天必涨”等表述）。
-   - 对远期基本面：结合黑板的「反向 Price-in 测算」与「三档远期情景」，用大白话讲清“现在的股价已经提前透支了多少成长，核心催化因子能不能兑现”。
-   - 对技术与资金面：基于 250 日（1年）走势、52周分位、均线结构与近 5 日主力资金净流入，讲清当前趋势强弱、维持强势条件与掉头向下观察位。
-   - 对财报隐藏发现：必须点出黑板扫描出的财务异动（例如扣非 ROE 与加权 ROE 剪刀差、净利现金含量低、毛利率拐点或量价资金背离），给出普通散户容易忽略的 2–3 个深度发现（hiddenFindings）。
 4. 若存在异常/缺失/过期/降级证据，必须在报告中显式说明缺口，严禁基于异常字段输出正常结论。
 5. 最终回复仅输出一个严格合法的 JSON 对象（不加额外文字包裹）：
 {
-  "headline": "直接当结论的一句话大标题（点破最核心矛盾，如：9.3亿账面净利主要来自猴价重估，实验室主业仅微利，280亿市值已透支主业高增长预期——严禁写‘XX分析报告/数据摘要’）",
+  "headline": "有故事感、带行情张力的一句话大标题（例如：消费复苏预期把茅台推回近一年高位，市场买的是高分红防御与批价韧性，而非高增长——严禁写成干巴财务指标对比）",
   "targetThscode": "603127.SH",
   "targetName": "昭衍新药",
-  "followupAnswer": "若本轮是针对用户的追问，用 2-3 句话直给追问答案；首轮留空字符串",
-  "primaryRegime": {
-    "type": "基本面远期催化主导 | 资金与技术结构主导 | 基本面与技术面背离",
-    "reason": "1-2句直说当下盯这只票最重要的是什么"
+  "followupAnswer": "仅当本轮是用户追问时填写 2-3 句直答；首轮研究必须留空字符串 \"\"",
+  "marketStory": {
+    "theme": "一句话点破市场此刻正在交易的核心投资故事（12-22字，如：猴价反弹制造利润弹性，但真正的主线是高价新单能否接棒）",
+    "narrative": "3-4句有画面感的买方叙事：结合最新行业新闻、产业变化与这波股价走势，讲清资金最近为什么买/卖它、市场讲的核心故事是什么、这个故事靠不靠谱",
+    "marketStage": "催化启动 | 主升抱团 | 高位博弈等兑现 | 回调消化 | 底部磨底等拐点",
+    "nextCatalyst": "接下来 1-3 个月最可能引爆行情或证伪故事的 1-2 个具体事件/数据节点（如春节批价、一季报订单、行业大会/政策）",
+    "evidenceIds": ["E8", "E6"]
   },
-  "priceInHeadline": "用1-2句大白话讲透当前市值已经提前算了多少未来预期，以及赔率在什么位置",
-  "summary": "2句高信息密度总览，一针见血讲清当前定价的核心博弈点",
+  "primaryRegime": {
+    "type": "基本面故事催化主导 | 资金与行情节奏主导 | 故事预期与行情背离",
+    "reason": "1-2句直说当下盯这只票最重要的是看什么"
+  },
+  "priceInHeadline": "用1-2句大白话讲透当前市值已经提前算了多少未来故事，赔率在什么位置",
+  "summary": "2句高信息密度总览，把故事主线、当前行情位置与核心风险拧成一股绳",
   "drivers": [
     { "title": "驱动短标题(4-8字)", "kind": "FACT", "text": "1-2句带数字或最新催化事件的核心支撑", "evidenceIds": ["E2"] }
   ],
   "risks": [
-    { "title": "风险短标题(4-8字)", "kind": "UNCERTAINTY", "text": "1-2句核心风险或证伪条件", "evidenceIds": ["E3"] }
+    { "title": "风险短标题(4-8字)", "kind": "UNCERTAINTY", "text": "1-2句核心风险或故事证伪条件", "evidenceIds": ["E3"] }
   ],
   "hiddenFindings": [
-    { "title": "普通投资者容易忽略的深度发现(6-12字)", "kind": "FACT", "text": "基于多期财报剪刀差、现金流含金量、机构调研或量价资金背离提炼的真洞察（2-3句）", "evidenceIds": ["E4"] }
+    { "title": "故事背后的隐藏真相(6-12字)", "kind": "FACT", "text": "用财报剪刀差、现金流、机构调研或资金背离去验证或拆穿市场故事的真洞察（2-3句）", "evidenceIds": ["E4"] }
   ],
   "forwardScenario": {
-    "coreFactor": "影响未来1-3年定价的最核心单因子",
+    "coreFactor": "决定故事能否兑现的最核心单因子",
     "quantEstimate": "直接结合确定性估值引擎的三档远期推演，讲清保守/中性/乐观下3年后隐含PE与预期差（标注为情景假设，非收益承诺）",
-    "keyMilestones": "未来 2-4 个季度用来验证或证伪该逻辑的 1-2 个硬指标",
+    "keyMilestones": "未来 2-4 个季度用来验证或证伪该故事的 1-2 个硬指标",
     "evidenceIds": ["E3", "E5"]
   },
   "technicalView": {
     "trendStatus": "强势多头 | 震荡偏强 | 箱体震荡 | 震荡偏弱 | 弱势下行",
-    "capitalFlow": "结合近5日主力资金净流入、换手率、融资余额与成交量的资金结构判断",
-    "keepStrongCondition": "什么条件下维持/转入强势（结合具体均线/量比/压力位）",
-    "turnWeakCondition": "什么情况下可能掉头向下（结合具体支撑位/缩量背离条件）",
+    "capitalFlow": "结合近5日主力资金净流入、换手率、融资余额与成交量的资金态度判断",
+    "keepStrongCondition": "什么条件下这波行情继续走强（结合具体均线/量比/压力位）",
+    "turnWeakCondition": "什么情况下行情可能掉头转弱（结合具体支撑位/缩量背离条件）",
     "evidenceIds": ["E4", "E7"]
   },
   "kpis": [
-    { "label": "精选4-6个核心锚点(尽量用大白话如最新价/总市值/市盈率PE/52周位置/近5日主力)", "value": "带单位数值", "sub": "简短口径或白话解释", "evidenceId": "E2", "rawField": "last_price" }
+    { "label": "精选4-6个核心锚点(尽量用大白话如总市值/市盈率/近20日涨跌/52周位置/近5日主力)", "value": "带单位数值", "sub": "简短口径或白话解释", "evidenceId": "E2", "rawField": "last_price" }
   ],
   "logicChain": [
-    { "stage": "催化与商业模式定位", "kind": "FACT", "text": "商业模式本质与最新产业催化", "evidenceIds": ["E6"] },
-    { "stage": "预期差与远期定价", "kind": "INFERENCE", "text": "核心因子如何传导至未来1-3年盈利与当前估值对比", "evidenceIds": ["E3", "E5"] },
-    { "stage": "量价与主力资金印证", "kind": "FACT", "text": "1年走势结构与近5日主力资金是否认同该逻辑", "evidenceIds": ["E4", "E7"] }
+    { "stage": "产业故事与最新催化", "kind": "FACT", "text": "行业与公司正在发生什么故事", "evidenceIds": ["E8"] },
+    { "stage": "财报验真与预期差", "kind": "INFERENCE", "text": "这个故事在财报和远期估值里兑现到了哪一步", "evidenceIds": ["E3", "E5"] },
+    { "stage": "行情节奏与主力态度", "kind": "FACT", "text": "近期涨跌、量价和主力资金是否买单这个故事", "evidenceIds": ["E4", "E7"] }
   ],
   "peerTable": {
-    "title": "同业可比标的同口径估值对比",
+    "title": "同业可比标的同口径对比",
     "caliber": "扶摇最新收盘与估值快照",
     "columns": ["标的", "最新价(元)", "日涨跌", "PE_TTM", "PB_MRQ", "PS_TTM"],
     "rows": [],
     "evidenceIds": []
   },
   "eventTimeline": [
-    { "date": "2026-12-20", "source": "交易所公告/资讯/机构调研", "title": "事件标题", "impact": "对核心因子的具体影响", "evidenceId": "E6" }
+    { "date": "2026-12-20", "source": "新闻/公告/机构调研", "title": "事件标题", "impact": "对核心故事的具体推动或制约", "evidenceId": "E6" }
   ],
   "alphaVerifications": [
     {
@@ -99,8 +105,8 @@ const SYSTEM_PROMPT = `你是「投资 X Buddy」个人买方投研助手（对�
     }
   ],
   "suggestedTheses": [
-    "可供加入自选跟踪的核心观察逻辑 1（带可观测阈值）",
-    "可供加入自选跟踪的核心观察逻辑 2（带可观测阈值）"
+    "可供加入自选跟踪的核心观察逻辑 1（带可观测事件或阈值）",
+    "可供加入自选跟踪的核心观察逻辑 2（带可观测事件或阈值）"
   ]
 }`;
 
@@ -880,13 +886,30 @@ export class ResearchHarness {
           evidenceIds: [bb?.evidenceIndex?.financials || bb?.evidenceIndex?.valuation || bb?.evidenceIndex?.kline].filter(Boolean)
         }));
 
-    // Preserve & accumulate Q&A follow-up timeline so previous answers are never lost
+    // Build real-time Market Ticker Hero snapshot (so investors ALWAYS see live price, move, 20D/1Y trend, market cap & turnover first!)
+    const qItem = quoteEv?.raw?.items?.[0] || null;
+    const marketTicker = qItem ? {
+      thscode: targetThscode,
+      name: targetName,
+      lastPrice: qItem.last_price ?? null,
+      pctChg: qItem.price_change_ratio_pct ?? null,
+      turnoverYi: qItem.turnover != null ? Number((Number(qItem.turnover) / 1e8).toFixed(2)) : null,
+      marketCapYi: bb?.ifindFundamentals?.marketCapYi ?? bb?.valuationModel?.inputs?.marketCapYi ?? null,
+      pctChg5d: technicals?.pct_chg_5d ?? null,
+      pctChg20d: technicals?.pct_chg_20d ?? null,
+      pctChg250d: technicals?.pct_chg_250d ?? null,
+      asOf: quoteEv?.asOf || null,
+      evidenceId: quoteEv?.id || null
+    } : prevReport?.marketTicker || null;
+
+    // Never show followupAnswer box on an initial research run!
+    const cleanFollowupAnswer = isFollowUp ? (parsed.followupAnswer || '') : '';
     const qaHistory = Array.isArray(prevReport?.qaHistory) ? [...prevReport.qaHistory] : [];
-    if (isFollowUp && followUpQuestion && parsed.followupAnswer) {
+    if (isFollowUp && followUpQuestion && cleanFollowupAnswer) {
       qaHistory.unshift({
         ts: new Date().toISOString(),
         question: followUpQuestion,
-        answer: parsed.followupAnswer,
+        answer: cleanFollowupAnswer,
         degraded: false
       });
     }
@@ -894,10 +917,12 @@ export class ResearchHarness {
     const report = {
       mode: thread.mode || 'fast',
       archetype: bb?.archetype || prevReport?.archetype || null,
-      headline: parsed.headline || `${targetName}核心定价逻辑与技术结构分析`,
+      headline: parsed.headline || `${targetName}核心定价逻辑与行情走势分析`,
       targetThscode,
       targetName,
-      followupAnswer: parsed.followupAnswer || '',
+      marketTicker,
+      marketStory: parsed.marketStory || prevReport?.marketStory || null,
+      followupAnswer: cleanFollowupAnswer,
       qaHistory: qaHistory.slice(0, 8),
       primaryRegime: parsed.primaryRegime || prevReport?.primaryRegime || null,
       priceInHeadline: parsed.priceInHeadline || bb?.valuationModel?.reversePriceIn?.verdict || '',

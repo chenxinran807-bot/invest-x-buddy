@@ -27,6 +27,7 @@ export function toNumInYi(rawVal, colHeader = '') {
   if (!Number.isFinite(n)) return null;
 
   const unitSource = /[亿万元]/.test(s) ? s : String(colHeader || '');
+  if (unitSource.includes('万亿')) return n * 10000;
   if (unitSource.includes('亿')) return n;
   if (unitSource.includes('万')) return n / 10000;
   if (unitSource.includes('元')) return n / 1e8;

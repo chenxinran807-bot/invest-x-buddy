@@ -356,6 +356,7 @@ const HUMAN_TOOL_LABELS = {
   ifind_core_financials: '核对总市值与最新营收/归母/扣非净利润',
   ifind_capital_flow: '核查近 5 日主力资金净流入与融资变化',
   ifind_institutional_research: '查阅上市公司最新机构调研纪要',
+  ifind_search_news: '检索近 30 天公司与行业权威新闻',
   ifind_search_trending_news: '检索近期行业热点与市场催化',
   ifind_search_edb: '查阅宏观与行业景气指标',
   ifind_search_notice: '深度检索公司公告原文细节'
@@ -717,20 +718,20 @@ function renderKlineChart(chart) {
   const ticks = [0, 0.5, 1].map(t => {
     const val = minV + span * (1 - t);
     const y = priceTop + t * (priceBot - priceTop);
-    return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#E2E8F0"/>
-            <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="${axisFont}" fill="#64748B">${val.toFixed(1)}</text>`;
+    return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#EBE4DE"/>
+            <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="${axisFont}" fill="#7A7F8A">${val.toFixed(1)}</text>`;
   }).join('');
 
   const barW = Math.max(2, Math.min(10, ((w - padL - padR) / Math.max(bars.length, 1)) * 0.56));
   const volBars = bars.map((b, i) => {
     const vh = (Number(b.volume || 0) / maxVol) * (volBot - volTop);
     const isUp = Number(b.close) >= Number(b.open ?? b.close);
-    return `<rect x="${(xAt(i) - barW / 2).toFixed(1)}" y="${(volBot - vh).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1.5, vh).toFixed(1)}" fill="${isUp ? '#E04F4F' : '#10B981'}" opacity="0.62"/>`;
+    return `<rect x="${(xAt(i) - barW / 2).toFixed(1)}" y="${(volBot - vh).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1.5, vh).toFixed(1)}" fill="${isUp ? '#E53E30' : '#10B981'}" opacity="0.62"/>`;
   }).join('');
 
   const step = Math.max(1, Math.floor(bars.length / (isMobile ? 3 : 4)));
   const xLabels = bars.map((b, i) => (i % step === 0 || i === bars.length - 1)
-    ? `<text x="${xAt(i).toFixed(1)}" y="222" text-anchor="middle" font-size="${axisFont}" fill="#64748B">${escapeHtml(state.chartRange === '1y' ? (b.fullDate || b.date).slice(2) : b.date)}</text>` : ''
+    ? `<text x="${xAt(i).toFixed(1)}" y="222" text-anchor="middle" font-size="${axisFont}" fill="#7A7F8A">${escapeHtml(state.chartRange === '1y' ? (b.fullDate || b.date).slice(2) : b.date)}</text>` : ''
   ).join('');
 
   const last = bars[bars.length - 1];
@@ -749,22 +750,22 @@ function renderKlineChart(chart) {
         </div>
       </div>
       <div class="chart-legend">
-        <span class="legend-item"><i class="legend-line" style="background:#0066FF;"></i>前复权收盘</span>
+        <span class="legend-item"><i class="legend-line" style="background:#E83815;"></i>前复权收盘</span>
         <span class="legend-item"><i class="legend-line" style="border-top:1.5px dashed #F59E0B;height:0;"></i>MA5</span>
-        <span class="legend-item"><i class="legend-line" style="background:#0891B2;"></i>MA20</span>
-        <span class="legend-item"><i class="legend-line" style="background:#E04F4F;height:6px;width:5px;"></i><i class="legend-line" style="background:#10B981;height:6px;width:5px;"></i>红涨绿跌量能</span>
+        <span class="legend-item"><i class="legend-line" style="background:#475569;"></i>MA20</span>
+        <span class="legend-item"><i class="legend-line" style="background:#E53E30;height:6px;width:5px;"></i><i class="legend-line" style="background:#10B981;height:6px;width:5px;"></i>红涨绿跌量能</span>
       </div>
       <svg viewBox="0 0 ${w} 230" class="chart-svg">
-        <defs><linearGradient id="quietArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0066FF" stop-opacity="0.12"/><stop offset="100%" stop-color="#0066FF" stop-opacity="0"/></linearGradient></defs>
+        <defs><linearGradient id="quietArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#E83815" stop-opacity="0.13"/><stop offset="100%" stop-color="#E83815" stop-opacity="0"/></linearGradient></defs>
         ${ticks}
         <polygon points="${areaPts}" fill="url(#quietArea)"/>
-        ${ma20Pts ? `<polyline points="${ma20Pts}" fill="none" stroke="#0891B2" stroke-width="1.35" opacity="0.85"/>` : ''}
+        ${ma20Pts ? `<polyline points="${ma20Pts}" fill="none" stroke="#475569" stroke-width="1.3" opacity="0.82"/>` : ''}
         <polyline points="${ma5Pts}" fill="none" stroke="#F59E0B" stroke-width="1.2" stroke-dasharray="4,3"/>
-        <polyline points="${pts}" fill="none" stroke="#0066FF" stroke-width="2"/>
-        <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="3.4" fill="#0066FF"/>
-        <rect x="${(lx + 4).toFixed(1)}" y="${(ly - 10).toFixed(1)}" width="48" height="20" rx="4" fill="#0066FF"/>
+        <polyline points="${pts}" fill="none" stroke="#E83815" stroke-width="2"/>
+        <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="3.4" fill="#E83815"/>
+        <rect x="${(lx + 4).toFixed(1)}" y="${(ly - 10).toFixed(1)}" width="48" height="20" rx="4" fill="#E83815"/>
         <text x="${(lx + 28).toFixed(1)}" y="${(ly + 3.5).toFixed(1)}" text-anchor="middle" font-size="${axisFont}" font-weight="600" fill="#FFFFFF">${last.close.toFixed(1)}</text>
-        <line x1="${padL}" y1="${volBot}" x2="${w - padR}" y2="${volBot}" stroke="#E2E8F0"/>
+        <line x1="${padL}" y1="${volBot}" x2="${w - padR}" y2="${volBot}" stroke="#EBE4DE"/>
         ${volBars}
         ${xLabels}
       </svg>
@@ -1225,12 +1226,55 @@ function renderArtifact() {
       </div>`
     : '';
 
+  // Live Market Ticker Hero Strip (Instant price, daily change, 20D/1Y rally, market cap & turnover)
+  const mt = rep.marketTicker;
+  const tickerHeroHtml = (mt && mt.lastPrice != null)
+    ? (() => {
+        const chg = mt.pctChg != null ? Number(mt.pctChg) : null;
+        const chgCls = chg != null ? (chg > 0 ? 'badge-up' : chg < 0 ? 'badge-down' : 'badge-muted') : 'badge-muted';
+        const priceCls = chg != null ? dirClass(chg) : '';
+        const fmtPct = v => v == null ? '—' : `${Number(v) >= 0 ? '+' : '−'}${Math.abs(Number(v)).toFixed(2)}%`;
+        return `<div class="ticker-hero">
+          <div class="ticker-left">
+            <span class="ticker-price ${priceCls}">¥${Number(mt.lastPrice).toFixed(2)}</span>
+            ${chg != null ? `<span class="ticker-chg ${chgCls}">${fmtPct(chg)}</span>` : ''}
+            ${mt.evidenceId ? `<button class="cite" data-cite="${escapeHtml(mt.evidenceId)}">[${escapeHtml(mt.evidenceId)}]</button>` : ''}
+          </div>
+          <div class="ticker-stats">
+            ${mt.marketCapYi != null ? `<div><span>总市值</span><strong>¥${mt.marketCapYi}亿</strong></div>` : ''}
+            ${mt.turnoverYi != null ? `<div><span>成交额</span><strong>¥${mt.turnoverYi}亿</strong></div>` : ''}
+            ${mt.pctChg20d != null ? `<div><span>近20日</span><strong class="${dirClass(mt.pctChg20d)}">${fmtPct(mt.pctChg20d)}</strong></div>` : ''}
+            ${mt.pctChg250d != null ? `<div><span>近1年</span><strong class="${dirClass(mt.pctChg250d)}">${fmtPct(mt.pctChg250d)}</strong></div>` : ''}
+          </div>
+        </div>`;
+      })()
+    : '';
+
+  // Market Story & Narrative Card (What story the market is trading right now!)
+  const ms = rep.marketStory;
+  const storyHtml = (ms && (ms.theme || ms.narrative))
+    ? `<div class="story-card">
+        <div class="story-head">
+          <span class="story-kicker">市场正在交易的故事</span>
+          <div class="btn-row" style="gap:5px;">
+            ${ms.marketStage ? `<span class="story-stage">${escapeHtml(ms.marketStage)}</span>` : ''}
+            ${citesHtml(ms.evidenceIds)}
+          </div>
+        </div>
+        ${ms.theme ? `<div class="story-theme">${escapeHtml(ms.theme)}</div>` : ''}
+        ${ms.narrative ? `<div class="story-body">${escapeHtml(ms.narrative)}</div>` : ''}
+        ${ms.nextCatalyst ? `<div class="story-catalyst"><strong>下一催化节点：</strong>${escapeHtml(ms.nextCatalyst)}</div>` : ''}
+      </div>`
+    : '';
+
   box.innerHTML = `
     ${followupHtml}
     ${compHtml}
     ${degHtml}
+    ${tickerHeroHtml}
     <h3 class="report-headline">${escapeHtml(rep.headline)}</h3>
     ${stampHtml}
+    ${storyHtml}
     ${regimeHtml}
     ${priceInHtml}
     ${rep.summary ? `<p class="report-summary">${escapeHtml(rep.summary)}</p>` : ''}
