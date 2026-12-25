@@ -105,11 +105,6 @@
     <section class="pane-research">
       <div id="approvalBanner" class="approval-box hidden"></div>
 
-      <div id="runningBanner" class="running-box hidden">
-        <span class="spinner"></span>
-        <span id="runningText">正在查询行情、财报与公告数据...</span>
-      </div>
-
       <article class="card memo-card">
         <div class="memo-top-actions">
           <div id="memoMetaBadges" class="btn-row">
@@ -120,19 +115,19 @@
             <button id="exportMdBtn" class="btn btn-xs" disabled>导出</button>
           </div>
         </div>
+
+        <!-- Inline Lightweight Thinking / CoT Accordion (Expanded while streaming, auto-collapsed when done) -->
+        <details id="cotBlock" class="cot-block hidden">
+          <summary class="cot-summary">
+            <span id="cotPulse" class="cot-spinner hidden"></span>
+            <span id="cotTitle" class="cot-title">已思考 0s</span>
+            <span class="cot-chevron" aria-hidden="true"></span>
+          </summary>
+          <div id="planSteps" class="cot-stream"></div>
+        </details>
+
         <div id="artifactBody" class="artifact-body"></div>
       </article>
-
-      <!-- Collapsible Human-Readable Thought Chain + Low-Key Inspector Trigger on Mobile -->
-      <section id="planSection" class="card narrative-card hidden">
-        <details id="narrativeDetails">
-          <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;list-style:none;">
-            <span style="font-size:12px;font-weight:600;color:var(--ink-2);">研究思路与数据核验</span>
-            <span id="planMeta" class="micro"></span>
-          </summary>
-          <div id="planSteps" class="narrative-stream"></div>
-        </details>
-      </section>
 
       <div class="mobile-only" style="justify-content:center;padding:4px 0 6px;">
         <button id="mobileOpenInspectorLink" class="text-link-btn">查看原始数据台账与运行透视 →</button>

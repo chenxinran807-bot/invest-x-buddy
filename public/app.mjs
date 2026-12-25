@@ -16,6 +16,8 @@ let state = {
   researchMode: 'fast',
   chartRange: '60d',
   sandboxOverrides: {},
+  cotExpandedThreadId: null,
+  cotAutoCollapsedFor: null,
   isRecording: false,
   pollTimer: null
 };
@@ -375,15 +377,6 @@ function renderRunState() {
   $('runBtn').classList.toggle('hidden', stoppable);
   $('stopBtn').disabled = !stoppable;
   $('stopBtn').classList.toggle('hidden', !stoppable);
-  $('runningBanner').classList.toggle('hidden', !running);
-  if (running) {
-    const plan = state.activeThread?.plan || [];
-    const lastStep = plan[plan.length - 1];
-    const lastNote = (state.activeThread?.narrative || []).filter(n => n.type === 'note').at(-1)?.text;
-    const msg = lastNote
-      || (lastStep ? `正在${humanToolLabel(lastStep.tool)}...` : '正在并行核验行情、多期财报、资金流向与估值模型...');
-    $('runningText').textContent = msg;
-  }
 }
 
 function renderThreads() {
@@ -649,38 +642,64 @@ function renderApproval() {
 }
 
 function renderPlan() {
-  const sec = $('planSection');
+  const det = $('cotBlock');
+  if (!det) return;
   const t = state.activeThread;
   const narrative = t?.narrative || [];
   const plan = t?.plan || [];
-  if (!narrative.length && !plan.length) { sec.classList.add('hidden'); return; }
-  sec.classList.remove('hidden');
-  const ok = plan.filter(s => s.status === 'completed').length;
-  $('planMeta').textContent = `已完成 ${ok} 项公开数据核验`;
+  const running = isRunningStatus(t?.status);
 
-  const det = $('narrativeDetails');
-  if (det) det.open = isRunningStatus(t?.status) && !t?.report;
+  if (!t || (!running && !narrative.length && !plan.length)) {
+    det.classList.add('hidden');
+    return;
+  }
+  det.classList.remove('hidden');
+
+  const ok = plan.filter(s => s.status === 'completed').length;
+  const startedMs = t.createdAt ? Date.parse(t.createdAt) : Date.now();
+  const endedMs = running ? Date.now() : (t.updatedAt ? Date.parse(t.updatedAt) : Date.now());
+  const wallSec = Math.max(1, Math.round((endedMs - startedMs) / 1000));
+  const telSec = t.telemetry?.latencyMs ? Math.max(1, Math.round(t.telemetry.latencyMs / 1000)) : wallSec;
+  const displaySec = running ? wallSec : Math.min(wallSec, telSec);
+
+  $('cotPulse')?.classList.toggle('hidden', !running);
+  if (running) {
+    const lastNote = narrative.filter(n => n.type === 'note').at(-1)?.text;
+    const lastStep = plan[plan.length - 1];
+    const hint = lastStep ? humanToolLabel(lastStep.tool) : (lastNote ? lastNote.slice(0, 22) : '核验公开市场数据');
+    $('cotTitle').textContent = `思考中 ${displaySec}s · ${hint}`;
+    // Auto-expand live CoT while streaming
+    if (state.cotExpandedThreadId !== t.id) {
+      det.open = true;
+    }
+  } else {
+    $('cotTitle').textContent = ok > 0 ? `思考了 ${displaySec}s · 核验 ${ok} 项公开数据` : `思考了 ${displaySec}s`;
+    // Auto-collapse once complete so deliverables take center stage (unless user manually opened it)
+    const collapseKey = `${t.id}:${t.updatedAt || t.status}`;
+    if (state.cotAutoCollapsedFor !== collapseKey) {
+      det.open = false;
+      state.cotAutoCollapsedFor = collapseKey;
+    }
+  }
 
   const items = [];
   for (const item of narrative) {
-    if (item.type === 'user') {
-      items.push(`<div class="narr-user">研究问题：${escapeHtml(item.text)}</div>`);
-    } else if (item.type === 'note') {
-      items.push(`<div class="narr-note">${escapeHtml(item.text)}</div>`);
+    if (item.type === 'note') {
+      items.push(`<div class="cot-line is-step"><span class="cot-line-left"><span>·</span><span>${escapeHtml(item.text)}</span></span></div>`);
     } else if (item.type === 'tool') {
       const isBad = item.status !== 'ok';
       const evIdEsc = escapeHtml(item.evidenceId || '');
-      items.push(`<div class="tool-row ${isBad ? 'degraded' : ''}">
-        <div class="tool-row-left">
-          <span>${isBad ? '⚠' : '✓'}</span>
-          <span style="color:var(--ink);font-size:12px;">${escapeHtml(humanToolLabel(item.tool))}</span>
-        </div>
-        ${evIdEsc ? `<button class="eye-btn" data-cite="${evIdEsc}">原文 ${evIdEsc}</button>` : ''}
+      items.push(`<div class="cot-line ${isBad ? 'is-bad' : ''}">
+        <span class="cot-line-left"><span>${isBad ? '⚠' : '✓'}</span><span>${escapeHtml(humanToolLabel(item.tool))}</span></span>
+        ${evIdEsc ? `<button class="cot-cite" data-cite="${evIdEsc}">[${evIdEsc}]</button>` : ''}
       </div>`);
     }
   }
+  if (!items.length && running) {
+    items.push('<div class="cot-line"><span class="cot-line-left"><span>·</span><span>正在梳理研究主线并并发拉取行情、财报与新闻...</span></span></div>');
+  }
   $('planSteps').innerHTML = items.join('');
-  sec.querySelectorAll('[data-cite]').forEach(b => { b.onclick = () => focusEvidence(b.dataset.cite); });
+  det.querySelectorAll('[data-cite]').forEach(b => { b.onclick = () => focusEvidence(b.dataset.cite); });
 }
 
 function renderKlineChart(chart) {
@@ -927,7 +946,7 @@ function renderArtifact() {
       return;
     }
     if (t) {
-      box.innerHTML = '<div class="empty-box">正在并行核验最新行情、近 1 年走势、多期财报、主力资金与估值模型，稍候自动呈现买方简报...</div>';
+      box.innerHTML = '<div class="empty-box" style="padding:10px 0 4px;">正在生成买方简报...</div>';
       return;
     }
     box.innerHTML = `
@@ -1608,6 +1627,12 @@ $('navResearch').onclick = () => setMobileTab('research');
 $('navWatch').onclick = () => setMobileTab('watch');
 $('backToMemoBtn').onclick = () => setMobileTab('research');
 $('mobileOpenInspectorLink')?.addEventListener('click', () => openInspectorTab('evidence'));
+
+$('cotBlock')?.addEventListener('toggle', () => {
+  if (state.activeThread?.id) {
+    state.cotExpandedThreadId = state.activeThread.id;
+  }
+});
 
 $('openHistoryBtn').onclick = () => $('historyDrawer').classList.remove('hidden');
 $('closeHistoryBtn').onclick = () => $('historyDrawer').classList.add('hidden');
