@@ -662,6 +662,8 @@ export class ResearchHarness {
           `${thread.report.criticGate?.summary || '审校完成'}（降级: ${thread.report.degraded ? '是' : '否'}）`
         );
         this.store.saveCheckpoint(thread, '研究产物生成与审校完毕');
+        // Async fire-and-forget lightweight next-prompt predictor (cost ~¥0.0008, zero latency added to main report)
+        this._generateNextPromptAsync(thread, { apiKeyOverride, modelOverride, baseUrlOverride });
         return thread;
       }
 
@@ -1036,6 +1038,7 @@ export class ResearchHarness {
       peerTable,
       eventTimeline,
       alphaVerifications,
+      predictedNextPrompt: parsed.predictedNextPrompt || alphaVerifications[0]?.actionPrompt || '',
       suggestedTheses: Array.isArray(parsed.suggestedTheses) ? parsed.suggestedTheses : [],
       chart,
       baseline: {
@@ -1058,6 +1061,41 @@ export class ResearchHarness {
 
     runCriticVerification(report, thread.evidence, bb);
     return { report, usedFallback };
+  }
+
+  _generateNextPromptAsync(thread, { apiKeyOverride = '', modelOverride = '', baseUrlOverride = '' } = {}) {
+    if (!thread?.report || this.llmCaller !== callLLM) return;
+    const rep = thread.report;
+    const genTs = rep.generatedAt;
+    const prompt = `你是一个投资助手的“下一轮追问预测器”。基于刚给用户生成的投研简报，模仿真实 A 股投资者的自然口语，预测用户最可能紧接着问的【一句】具体追问（22–48个汉字，不要引号，不要前缀，不要给买卖指令，直接说人话，像真人顺手追问一样）。
+标的：${rep.targetName || ''}(${rep.targetThscode || ''})
+核心结论：${rep.headline || ''}
+市场故事：${rep.marketStory?.theme || rep.summary || ''}
+最新追问：${rep.qaHistory?.[0]?.question || '无'}
+直接输出这一句追问正文：`;
+
+    this.llmCaller({
+      messages: [{ role: 'user', content: prompt }],
+      maxTokens: 160,
+      reasoningEffort: 'low',
+      apiKeyOverride,
+      modelOverride,
+      baseUrlOverride
+    }).then(res => {
+      const text = String(res?.message?.content || '')
+        .replace(/^["'「『\s]+|["'」』\s]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80);
+      if (!text || text.length < 8) return;
+      const latest = this.store.getThread(thread.id);
+      if (!latest?.report || latest.report.generatedAt !== genTs) return;
+      latest.report.predictedNextPrompt = text;
+      if (!apiKeyOverride && res?.estCostCny > 0) {
+        this.store.recordHostedUsage({ costCny: res.estCostCny });
+      }
+      this.store.saveThread(latest);
+    }).catch(() => {});
   }
 
   _trace(thread, type, message) {

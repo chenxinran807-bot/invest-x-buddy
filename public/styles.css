@@ -290,9 +290,25 @@ html, body {
 }
 .composer-bar textarea {
   flex: 1; min-width: 0; border: none; background: transparent;
-  font-family: var(--sans); font-size: 15px; line-height: 1.45;
-  color: var(--ink); outline: none; padding: 6px 2px;
-  resize: none; max-height: 96px; overflow-y: auto;
+  font-family: var(--sans); font-size: 14.5px; line-height: 1.5;
+  color: var(--ink); outline: none; padding: 6px 4px;
+  resize: none; max-height: 104px; overflow-y: auto;
+}
+.composer-bar textarea::placeholder {
+  color: var(--ink-3);
+  opacity: 0.78;
+}
+.composer-bar.has-ghost textarea {
+  min-height: 52px;
+}
+.predict-pill.is-ghost-adopt {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.predict-pill.is-ghost-adopt:hover {
+  border-color: var(--accent);
+  background: var(--surface);
 }
 .user-goal-echo {
   margin: 0 0 10px;

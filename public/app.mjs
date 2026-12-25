@@ -146,7 +146,20 @@ function startPolling(threadId) {
       state.activeThread = data.thread;
       if (data.threads) state.threads = data.threads;
       renderAll();
-      if (!isRunningStatus(data.thread?.status)) stopPolling();
+      if (!isRunningStatus(data.thread?.status)) {
+        stopPolling();
+        // One-shot refresh after 2.6s to pick up async lightweight next-prompt prediction
+        setTimeout(async () => {
+          if (state.activeThread?.id !== threadId) return;
+          try {
+            const fresh = await api(`/api/threads/${encodeURIComponent(threadId)}`);
+            if (state.activeThread?.id === threadId && fresh.thread?.report?.predictedNextPrompt) {
+              state.activeThread.report.predictedNextPrompt = fresh.thread.report.predictedNextPrompt;
+              renderHeader();
+            }
+          } catch {}
+        }, 2600);
+      }
     } catch {
       stopPolling();
     }
@@ -358,6 +371,12 @@ function renderAll() {
   renderTrace();
 }
 
+function getGhostPrompt() {
+  const rep = state.activeThread?.report;
+  if (!rep || state.quotedText || isRunningStatus(state.activeThread?.status)) return '';
+  return String(rep.predictedNextPrompt || rep.alphaVerifications?.[0]?.actionPrompt || '').trim();
+}
+
 function renderHeader() {
   const rep = state.activeThread?.report;
   $('headerTarget').textContent = rep?.targetName
@@ -399,13 +418,20 @@ function renderHeader() {
     speedBtn.classList.toggle('deep', isDeep);
   }
 
-  $('goalInput').placeholder = state.quotedText
-    ? '针对已引用内容追问...'
-    : rep?.targetName
-      ? `追问 ${rep.targetName}，或输入新股票名...`
-      : state.researchMode === 'deep'
-        ? '深度研报：输入任意 A 股或两只对比...'
-        : '输入任意 A 股、两只对比或投资问题...';
+  // ChatGPT-style inline ghost next-prompt inside the textarea once a report exists!
+  const ghost = getGhostPrompt();
+  const inputEl = $('goalInput');
+  const barEl = inputEl?.closest('.composer-bar');
+  if (inputEl) {
+    inputEl.placeholder = state.quotedText
+      ? '针对已引用内容追问...'
+      : ghost
+        ? ghost
+        : state.researchMode === 'deep'
+          ? '深度研报：输入任意 A 股或两只对比...'
+          : '输入任意 A 股、两只对比或自然语言选股...';
+    barEl?.classList.toggle('has-ghost', Boolean(ghost && !inputEl.value.trim()));
+  }
 
   renderComposerAssist();
 }
@@ -429,18 +455,30 @@ function renderComposerAssist() {
     return;
   }
 
+  const ghost = getGhostPrompt();
   let predictions = [];
-  if (rep?.alphaVerifications?.length) {
-    predictions = rep.alphaVerifications.slice(0, 3).map(a => ({
-      label: a.actionLabel || a.title,
-      prompt: a.actionPrompt || `请进一步核验：${a.title}`,
-      isFollowup: true
-    }));
+  if (rep) {
+    if (ghost) {
+      predictions.push({
+        label: window.innerWidth >= 1024 ? 'Tab 填入上方预测追问' : '填入预测追问',
+        prompt: ghost,
+        adoptOnly: true
+      });
+    }
+    if (rep.alphaVerifications?.length) {
+      for (const a of rep.alphaVerifications.slice(0, 2)) {
+        predictions.push({
+          label: a.actionLabel || a.title,
+          prompt: a.actionPrompt || `请进一步核验：${a.title}`,
+          isFollowup: true
+        });
+      }
+    }
   } else if (!state.activeThread) {
     predictions = [
       { label: '昭衍新药 · 扣非与猴价重估', prompt: '分析昭衍新药(603127.SH)扣非主业与生物资产剪刀差、当前市值已计价预期与资金走势', isFollowup: false },
-      { label: '茅台 vs 五粮液对比', prompt: '对比贵州茅台和五粮液的估值、盈利质量、现金流与主力资金结构', isFollowup: false },
-      { label: '寒武纪 · 算力远期预期差', prompt: '分析寒武纪(688256.SH)远期盈利兑现、同业估值对比与主力资金结构', isFollowup: false }
+      { label: '茅台 vs 五粮液 · 双股对比', prompt: '对比贵州茅台和五粮液的估值、盈利质量、现金流与主力资金结构', isFollowup: false },
+      { label: '选出高ROE主力净流入医药股', prompt: '帮我找出ROE大于15%且今日主力资金净流入的医药股', isFollowup: false }
     ];
   }
 
@@ -452,12 +490,20 @@ function renderComposerAssist() {
 
   strip.classList.remove('hidden');
   strip.innerHTML = predictions.map((p, i) => `
-    <button class="predict-pill" data-pred-idx="${i}">↳ ${escapeHtml(p.label)}</button>
+    <button class="predict-pill ${p.adoptOnly ? 'is-ghost-adopt' : ''}" data-pred-idx="${i}">${p.adoptOnly ? '↵ ' : '↳ '}${escapeHtml(p.label)}</button>
   `).join('');
   strip.querySelectorAll('[data-pred-idx]').forEach(btn => {
     btn.onclick = () => {
       const item = predictions[Number(btn.dataset.predIdx)];
       if (!item) return;
+      if (item.adoptOnly) {
+        $('goalInput').value = item.prompt;
+        autoResizeComposer();
+        renderHeader();
+        renderRunState();
+        $('goalInput').focus();
+        return;
+      }
       if (item.isFollowup && state.activeThread?.report) sendFollowUp(item.prompt);
       else startResearch(item.prompt);
     };
@@ -1989,11 +2035,24 @@ function autoResizeComposer() {
 
 $('goalInput').oninput = () => {
   autoResizeComposer();
+  $('goalInput').closest('.composer-bar')?.classList.toggle('has-ghost', Boolean(getGhostPrompt() && !$('goalInput').value.trim()));
   renderRunState();
 };
-// Never misfire on Chinese IME composition or accidental Enter! Enter inserts newline; click ↑ or Cmd/Ctrl+Enter sends.
+// Never misfire on Chinese IME composition or accidental Enter!
+// Tab accepts inline ghost next-prompt suggestion (ChatGPT style); Cmd/Ctrl+Enter sends.
 $('goalInput').onkeydown = e => {
   if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === 'Tab' && !$('goalInput').value.trim()) {
+    const ghost = getGhostPrompt();
+    if (ghost) {
+      e.preventDefault();
+      $('goalInput').value = ghost;
+      autoResizeComposer();
+      $('goalInput').closest('.composer-bar')?.classList.remove('has-ghost');
+      renderRunState();
+      return;
+    }
+  }
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
     e.preventDefault();
     $('runBtn').click();
